@@ -1,0 +1,490 @@
+#include "winstaller/package_model.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+#include "winstaller/executable.h"
+#include "winstaller/file_name.h"
+
+namespace winstaller {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr std::size_t kMaxFiles = 32767;             // File.Sequence is a 16-bit number
+constexpr std::uintmax_t kMaxFileSize = 0x7FFFFFFF;   // File.FileSize is a signed 32-bit number
+
+char lowerCase(char c) {
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+std::string lowerCase(std::string text) {
+    for (char& c : text) {
+        c = lowerCase(c);
+    }
+    return text;
+}
+
+std::string inQuotes(const std::string& text) {
+    return "\"" + text + "\"";
+}
+
+// "" for a file directly in the source folder.
+std::string parentOf(const std::string& path) {
+    const std::size_t slash = path.rfind('/');
+    return slash == std::string::npos ? std::string{} : path.substr(0, slash);
+}
+
+std::string nameOf(const std::string& path) {
+    const std::size_t slash = path.rfind('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string withBackslashes(std::string path) {
+    std::replace(path.begin(), path.end(), '/', '\\');
+    return path;
+}
+
+bool endsWith(const std::string& text, std::string_view ending) {
+    return text.size() >= ending.size() && text.compare(text.size() - ending.size(), ending.size(), ending) == 0;
+}
+
+bool isExe(const std::string& path) {
+    return endsWith(lowerCase(path), ".exe");
+}
+
+bool isExecutable(const std::string& path) {
+    return isExe(path) || endsWith(lowerCase(path), ".dll");
+}
+
+const char* architectureName(Architecture architecture) {
+    switch (architecture) {
+        case Architecture::X64: return "x64";
+        case Architecture::Arm64: return "Arm64";
+        case Architecture::X86: return "x86";
+    }
+    throw std::runtime_error("architectureName: unknown architecture");
+}
+
+// Builds one PackageModel from a checked Config; owned by makePackageModel for one call.
+class ModelBuilder {
+public:
+    ModelBuilder(const Config& config, std::string configFile) : config_(config), configFile_(std::move(configFile)) {}
+
+    PackageModelResult build(const std::vector<SourceFile>& sourceFiles, const std::optional<fs::path>& icon);
+
+private:
+    void error(Position at, std::string message);
+    void chooseFiles(const std::vector<SourceFile>& sourceFiles);
+    void addDirectories();
+    void addInstallFolder();
+    void addFiles();
+    void findArchitecture();
+    void addShortcuts();
+    void addFileTypes();
+    void addPath();
+    void addRegistry();
+
+    // Null, with an error, if the config names a file that isn't shipped.
+    const SourceFile* shippedFile(const Text& path);
+    // The file as Windows Installer finds it: "[INSTALLDIR]bin\app.exe".
+    static std::string installedPath(const std::string& path);
+    static std::string withAppFolder(const std::string& value);
+    std::string addRegistryComponent(const std::string& codePath, const std::string& registryKey);
+    // For something that can't be a key path itself.
+    std::string addMarkedComponent(const std::string& codePath, RegistryRoot root);
+    std::string nextRegistryKey() const { return "r" + std::to_string(result_.model.registry.size() + 1); }
+
+    const Config& config_;
+    std::string configFile_;
+    PackageModelResult result_;
+    std::vector<SourceFile> files_;                     // the shipped ones, sorted
+    std::map<std::string, std::size_t> fileIndex_;      // lower-case path to index in files_
+    std::map<std::string, std::string> directoryKeys_;  // lower-case path to key; "" is the install folder
+    std::map<std::string, std::string> msiNames_;       // path of a file or folder to its short|long name
+};
+
+void ModelBuilder::error(Position at, std::string message) {
+    result_.errors.push_back({configFile_, at, std::move(message)});
+}
+
+void ModelBuilder::chooseFiles(const std::vector<SourceFile>& sourceFiles) {
+    for (const SourceFile& file : sourceFiles) {
+        bool excluded = false;
+        for (const Text& pattern : config_.exclude) {
+            excluded = excluded || matchesPattern(pattern.value, file.path);
+        }
+        if (!excluded) {
+            files_.push_back(file);
+        }
+    }
+    // The order decides keys, short names and the cabinet's layout, so it must not depend on the disk's.
+    std::sort(files_.begin(), files_.end(), [](const SourceFile& a, const SourceFile& b) {
+        const std::string left = lowerCase(a.path);
+        const std::string right = lowerCase(b.path);
+        return left != right ? left < right : a.path < b.path;
+    });
+
+    const Position at = config_.source.at;
+    if (files_.empty()) {
+        error(at, "there is nothing to ship: " + inQuotes(config_.source.value) + " has no files" +
+                      (sourceFiles.empty() ? "" : " left after \"exclude\""));
+    }
+    if (files_.size() > kMaxFiles) {
+        error(at, "there are " + std::to_string(files_.size()) + " files to ship, and an MSI holds at most " +
+                      std::to_string(kMaxFiles) + "; use \"exclude\" to leave some out");
+    }
+    for (std::size_t i = 0; i < files_.size(); ++i) {
+        const SourceFile& file = files_[i];
+        if (file.size > kMaxFileSize) {
+            error(at, inQuotes(file.path) + " is larger than 2 GB, which an MSI can't hold");
+        }
+        const auto added = fileIndex_.emplace(lowerCase(file.path), i);
+        if (!added.second) {
+            error(at, inQuotes(file.path) + " and " + inQuotes(files_[added.first->second].path) +
+                          " differ only in upper and lower case, which is one file on Windows");
+        }
+    }
+}
+
+void ModelBuilder::addDirectories() {
+    // Every folder that holds something, by its first spelling; a map keeps parents before children.
+    std::map<std::string, std::string> folders;
+    for (const SourceFile& file : files_) {
+        for (std::string folder = parentOf(file.path); !folder.empty(); folder = parentOf(folder)) {
+            folders.emplace(lowerCase(folder), folder);
+        }
+    }
+
+    // Files and folders in one folder share their short names.
+    std::map<std::string, std::vector<std::string>> contents;
+    for (const auto& folder : folders) {
+        contents[lowerCase(parentOf(folder.second))].push_back(folder.second);
+    }
+    for (const SourceFile& file : files_) {
+        contents[lowerCase(parentOf(file.path))].push_back(file.path);
+    }
+    for (const auto& folder : contents) {
+        std::vector<std::string> names;
+        for (const std::string& path : folder.second) {
+            names.push_back(nameOf(path));
+        }
+        const std::vector<std::string> msiNames = msiFileNames(names);
+        for (std::size_t i = 0; i < msiNames.size(); ++i) {
+            msiNames_[folder.second[i]] = msiNames[i];
+        }
+    }
+
+    directoryKeys_[""] = kInstallFolderKey;
+    for (const auto& folder : folders) {
+        const std::string key = "d" + std::to_string(directoryKeys_.size());
+        directoryKeys_[folder.first] = key;
+        result_.model.directories.push_back(
+            {key, directoryKeys_.at(lowerCase(parentOf(folder.second))), msiNames_.at(folder.second)});
+    }
+}
+
+// On repair and uninstall, Windows Installer forgets that the install is per-user and finds each folder through
+// the components installed directly in it. Without this one, an app with files only in subfolders would be
+// looked for in Program Files: repair writes wrong paths and uninstall leaves the PATH entry behind.
+// The name is in the GUID because it decides the folder: after a rename the old folder must go.
+void ModelBuilder::addInstallFolder() {
+    result_.model.components.push_back({"c" + std::to_string(result_.model.components.size() + 1),
+                                        componentCode(config_.id.value, config_.scope,
+                                                      "folder:" + config_.name.value),
+                                        kInstallFolderKey, "", false});
+}
+
+void ModelBuilder::addFiles() {
+    PackageModel& model = result_.model;
+    for (const SourceFile& file : files_) {
+        const std::string key = "f" + std::to_string(model.files.size() + 1);
+        const std::string component = "c" + std::to_string(model.components.size() + 1);
+        model.components.push_back({component, componentCode(config_.id.value, config_.scope, file.path),
+                                    directoryKeys_.at(lowerCase(parentOf(file.path))), key, false});
+        model.files.push_back({key, component, msiNames_.at(file.path), file.disk, file.size});
+    }
+}
+
+const SourceFile* ModelBuilder::shippedFile(const Text& path) {
+    const auto found = fileIndex_.find(lowerCase(path.value));
+    if (found == fileIndex_.end()) {
+        error(path.at, inQuotes(path.value) + " is not among the files to ship; check that it is in " +
+                           inQuotes(config_.source.value) + " and that \"exclude\" doesn't match it");
+        return nullptr;
+    }
+    return &files_[found->second];
+}
+
+void ModelBuilder::findArchitecture() {
+    // Bundled tools can hold launchers for other CPUs, so the programs the config names decide.
+    std::vector<std::pair<Position, const SourceFile*>> programs;
+    const auto addProgram = [&](const Text& path) {
+        const SourceFile* file = shippedFile(path);
+        if (file != nullptr && isExecutable(file->path)) {
+            programs.emplace_back(path.at, file);
+        }
+    };
+    for (const Shortcut& shortcut : config_.shortcuts) {
+        addProgram(shortcut.target);
+    }
+    for (const FileType& type : config_.fileTypes) {
+        addProgram(type.open);
+    }
+    if (programs.empty()) {
+        for (const SourceFile& file : files_) {
+            if (isExecutable(file.path)) {
+                programs.emplace_back(config_.source.at, &file);
+            }
+        }
+    }
+
+    const SourceFile* first = nullptr;
+    for (const auto& program : programs) {
+        const ArchitectureResult found = executableArchitecture(program.second->disk);
+        if (!found.ok()) {
+            error(program.first, found.error);
+        } else if (first == nullptr) {
+            first = program.second;
+            result_.model.architecture = found.architecture;
+        } else if (found.architecture != result_.model.architecture) {
+            error(program.first, inQuotes(program.second->path) + " is built for " +
+                                     architectureName(found.architecture) + " but " + inQuotes(first->path) +
+                                     " for " + architectureName(result_.model.architecture) +
+                                     "; one MSI can only hold programs for one CPU");
+            return;
+        }
+    }
+}
+
+std::string ModelBuilder::installedPath(const std::string& path) {
+    return "[" + std::string(kInstallFolderKey) + "]" + escapedFormatted(withBackslashes(path));
+}
+
+// "{app}" is the install folder. Windows Installer's own form ends in a backslash, so one after "{app}" is
+// dropped: "{app}\bin" and "{app}/bin" give the path one would expect.
+std::string ModelBuilder::withAppFolder(const std::string& value) {
+    static const std::string kApp = "{app}";
+    std::string out;
+    std::size_t at = 0;
+    while (true) {
+        const std::size_t found = value.find(kApp, at);
+        out += escapedFormatted(std::string_view(value).substr(at, found == std::string::npos ? found : found - at));
+        if (found == std::string::npos) {
+            break;
+        }
+        out += "[" + std::string(kInstallFolderKey) + "]";
+        at = found + kApp.size();
+        if (at < value.size() && (value[at] == '\\' || value[at] == '/')) {
+            ++at;
+        }
+    }
+    // A single leading '#' would make it a number.
+    return !out.empty() && out.front() == '#' ? "#" + out : out;
+}
+
+std::string ModelBuilder::addRegistryComponent(const std::string& codePath, const std::string& registryKey) {
+    PackageModel& model = result_.model;
+    const std::string key = "c" + std::to_string(model.components.size() + 1);
+    model.components.push_back(
+        {key, componentCode(config_.id.value, config_.scope, codePath), kInstallFolderKey, registryKey, true});
+    return key;
+}
+
+std::string ModelBuilder::addMarkedComponent(const std::string& codePath, RegistryRoot root) {
+    const std::string registryKey = nextRegistryKey();
+    const std::string component = addRegistryComponent(codePath, registryKey);
+    result_.model.registry.push_back({registryKey, component, root,
+                                      "Software\\winstaller\\" + escapedFormatted(config_.id.value),
+                                      escapedFormatted(codePath), "#1"});
+    return component;
+}
+
+void ModelBuilder::addShortcuts() {
+    std::vector<std::string> names;
+    for (const Shortcut& shortcut : config_.shortcuts) {
+        names.push_back(shortcut.name.value);
+    }
+    const std::vector<std::string> msiNames = msiFileNames(names);
+    for (std::size_t i = 0; i < config_.shortcuts.size(); ++i) {
+        const Shortcut& shortcut = config_.shortcuts[i];
+        const SourceFile* target = shippedFile(shortcut.target);
+        if (target == nullptr) {
+            continue;
+        }
+        const std::string codePath = "shortcut:" + shortcut.folder + "/" + shortcut.name.value + ".lnk";
+        result_.model.shortcuts.push_back({
+            "s" + std::to_string(i + 1),
+            // Always the user's registry: ICE43 accepts nothing else for a shortcut.
+            addMarkedComponent(codePath, RegistryRoot::CurrentUser),
+            msiNames[i],
+            installedPath(target->path),
+            directoryKeys_.at(lowerCase(parentOf(target->path))),
+        });
+    }
+}
+
+void ModelBuilder::addFileTypes() {
+    std::vector<ModelRegistryValue>& registry = result_.model.registry;
+    for (const FileType& type : config_.fileTypes) {
+        const SourceFile* program = shippedFile(type.open);
+        if (program == nullptr) {
+            continue;
+        }
+        if (!isExe(program->path)) {
+            error(type.open.at, "\"open\" must be an .exe; got " + inQuotes(program->path));
+            continue;
+        }
+        // Everything here follows from the id and the extension: during an upgrade the component is shared by
+        // two versions, and keys that only the old one had would be left behind.
+        const std::string extension = lowerCase(type.extension.value);
+        const std::string programId = escapedFormatted(config_.id.value + extension);
+        const std::string classes = "Software\\Classes\\";
+        const std::string exe = "\"" + installedPath(program->path) + "\"";
+        const std::string component = addRegistryComponent("fileType:" + extension, nextRegistryKey());
+        const auto add = [&](const std::string& path, const std::string& name, const std::string& value) {
+            registry.push_back({nextRegistryKey(), component, RegistryRoot::Scope, path, name, value});
+        };
+        add(classes + programId, "", withAppFolder(type.name.value));   // the key path
+        add(classes + programId + "\\DefaultIcon", "", exe + ",0");
+        add(classes + programId + "\\shell\\open\\command", "", exe + " \"%1\"");
+        // Only offers the app: the extension's own default value may belong to another one.
+        add(classes + escapedFormatted(extension) + "\\OpenWithProgids", programId, "");
+    }
+}
+
+void ModelBuilder::addPath() {
+    for (const Text& folder : config_.path) {
+        const bool isRoot = folder.value == ".";
+        if (!isRoot && directoryKeys_.count(lowerCase(folder.value)) == 0) {
+            error(folder.at, inQuotes(folder.value) + " is not a folder with files to ship; check that it is in " +
+                                 inQuotes(config_.source.value));
+            continue;
+        }
+        const std::string number = std::to_string(result_.model.path.size() + 1);
+        // With the install folder's name, so that a rename removes the old entry.
+        const std::string codePath = "path:" + config_.name.value + (isRoot ? "" : "/" + folder.value);
+        result_.model.path.push_back({"p" + number, addMarkedComponent(codePath, RegistryRoot::Scope),
+                                      installedPath(isRoot ? std::string{} : folder.value)});
+    }
+}
+
+void ModelBuilder::addRegistry() {
+    for (const RegistryValue& entry : config_.registry) {
+        const std::string key = nextRegistryKey();
+        const std::string component =
+            addRegistryComponent("registry:" + entry.key.value + "/" + entry.name.value, key);
+        result_.model.registry.push_back({key, component, RegistryRoot::Scope,
+                                          escapedFormatted(withBackslashes(entry.key.value)),
+                                          escapedFormatted(entry.name.value), withAppFolder(entry.value.value)});
+    }
+}
+
+PackageModelResult ModelBuilder::build(const std::vector<SourceFile>& sourceFiles, const std::optional<fs::path>& icon) {
+    PackageModel& model = result_.model;
+    model.id = config_.id.value;
+    model.name = config_.name.value;
+    model.publisher = config_.publisher.value;
+    model.version = config_.version;
+    model.scope = config_.scope;
+    model.icon = icon;
+
+    chooseFiles(sourceFiles);
+    if (!result_.ok()) {
+        return std::move(result_);   // everything else would only repeat it
+    }
+    addDirectories();
+    addInstallFolder();
+    addFiles();
+    findArchitecture();
+    if (result_.ok()) {   // otherwise the same missing files would be reported again
+        addShortcuts();
+        addFileTypes();
+    }
+    addPath();
+    addRegistry();
+    return std::move(result_);
+}
+
+bool matches(std::string_view pattern, std::string_view path) {
+    if (pattern.empty()) {
+        return path.empty();
+    }
+    if (pattern.substr(0, 2) == "**") {
+        const std::string_view rest = pattern.substr(2);
+        if (!rest.empty() && rest.front() == '/') {
+            // Zero folders, or skip one and try again.
+            if (matches(rest.substr(1), path)) {
+                return true;
+            }
+            const std::size_t slash = path.find('/');
+            return slash != std::string_view::npos && matches(pattern, path.substr(slash + 1));
+        }
+        for (std::size_t i = 0; i <= path.size(); ++i) {
+            if (matches(rest, path.substr(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (pattern.front() == '*') {
+        for (std::size_t i = 0; i <= path.size(); ++i) {
+            if (matches(pattern.substr(1), path.substr(i))) {
+                return true;
+            }
+            if (i < path.size() && path[i] == '/') {
+                return false;
+            }
+        }
+        return false;
+    }
+    if (path.empty()) {
+        return false;
+    }
+    const bool same = pattern.front() == '?' ? path.front() != '/'
+                                             : lowerCase(pattern.front()) == lowerCase(path.front());
+    return same && matches(pattern.substr(1), path.substr(1));
+}
+
+}  // namespace
+
+std::vector<SourceFile> listSourceFiles(const fs::path& folder) {
+    std::vector<SourceFile> out;
+    for (const fs::directory_entry& entry : fs::recursive_directory_iterator(folder)) {
+        if (entry.is_regular_file()) {
+            out.push_back({entry.path().lexically_relative(folder).generic_u8string(), entry.path(),
+                           entry.file_size()});
+        }
+    }
+    return out;
+}
+
+bool matchesPattern(std::string_view pattern, std::string_view path) {
+    return matches(pattern, path);
+}
+
+std::string escapedFormatted(std::string_view text) {
+    std::string out;
+    for (const char c : text) {
+        // Braces too: Windows Installer drops them around text that holds a bracketed part.
+        if (c == '[' || c == ']' || c == '{' || c == '}') {
+            out += "[\\";
+            out += c;
+            out += ']';
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+PackageModelResult makePackageModel(const Config& config, const std::string& configFile,
+                                    const std::vector<SourceFile>& sourceFiles, const std::optional<fs::path>& icon) {
+    return ModelBuilder(config, configFile).build(sourceFiles, icon);
+}
+
+}  // namespace winstaller

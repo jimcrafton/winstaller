@@ -1,0 +1,12 @@
+/build/
+/out/
+/.vs/
+CMakeUserPresets.json
+
+*.log
+*.msi
+*.cab
+
+# Python bytecode (install tests)
+__pycache__/
+*.pyc
