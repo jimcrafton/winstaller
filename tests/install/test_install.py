@@ -5,12 +5,12 @@
 
 import sys
 
-from harness import EXE_PATH, INSTALL_FOLDER, NAME, check, check_installed, related_products, run_test
+from harness import EXE_PATH, INSTALL_FOLDER, MACHINE, NAME, check, check_installed, related_products, run_test
 
 
 def run_steps(session, old_msi, new_msi):
     print("Install 1.0.0")
-    check("installs without elevation", session.msiexec("install-1.0.0", "/i", old_msi) == 0)
+    check("installs" if MACHINE else "installs without elevation", session.msiexec("install-1.0.0", "/i", old_msi) == 0)
     check_installed("1.0.0")
 
     print("Upgrade to 1.1.0")
@@ -26,6 +26,16 @@ def run_steps(session, old_msi, new_msi):
     check("the message says why", message in session.last_log.read_bytes().decode("utf-16", errors="replace"))
     check("the same 1.1.0 is still installed", related_products() == current, str(related_products()))
     check_installed("1.1.0")
+
+    print("Install 1.0.0 over 1.1.0, with the installer's UI")
+    code, shown = session.msiexec_with_ui("downgrade-with-ui", old_msi)
+    check("the older version is refused", code == 1603, f"exit code {code}")
+    check("the message is shown", message in shown, shown)
+    log = session.last_log.read_bytes().decode("utf-16", errors="replace") if session.last_log.exists() else ""
+    # Without this, a refusal from the execute sequence would pass too.
+    check("the UI sequence refused it", "Doing action: LaunchConditions" in log and
+          "Doing action: ExecuteAction" not in log)
+    check("the same 1.1.0 is still installed", related_products() == current, str(related_products()))
 
     print("Repair after deleting the exe")
     (INSTALL_FOLDER / EXE_PATH).unlink()

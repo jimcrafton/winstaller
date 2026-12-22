@@ -32,6 +32,11 @@ Details are in `plan.md`.
    Default output: `<name>-<version>.msi` in the current folder. **Done.**
 7. **Install tests** for the new pieces, then codetools. **`user` scope done 2026-12-22:** all of `tests/install/` passes on
    Windows 11 (shared code in `harness.py`). Still open: `machine` scope in a VM, the icon, and codetools.
+   - Written 2026-12-22, **not run yet**: `--scope machine` for every test, the icon in Installed Apps, the downgrade block
+     with the installer's UI, and `test_second_user.py` (another administrator repairs and uninstalls).
+     `sandbox.py --start` runs them all in Windows Sandbox; `run_machine_tests.py` does in any other VM.
+   - Expected to fail: `test_upgrades.py architecture` in `machine` scope. x86 installs into `Program Files (x86)` and x64
+     into `Program Files`, but the PATH and install folder GUIDs don't differ, as with the new name before 2026-12-22.
 
 Config keys: `id`, `name`, `version`, `publisher`, `source`, `exclude`, `scope`, `icon`, `shortcuts`, `fileTypes`, `path`,
 `registry`. `shell`, `com` and `services` give "not supported yet", not "unknown key".

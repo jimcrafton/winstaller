@@ -1,11 +1,14 @@
 """Shared by the install tests: what is on the machine, building the test product, running msiexec.
 
-Every test here CHANGES THIS MACHINE while it runs: it installs the test product (com.example.winstallertest) for the
-current user, and always ends by uninstalling every version of it. Nothing here deletes installed files or registry
-keys: anything left behind is a bug in the package, and is reported.
+Every test here CHANGES THIS MACHINE while it runs: it installs the test product (com.example.winstallertest) and always
+ends by uninstalling every version of it. Nothing here deletes installed files or registry keys: anything left behind is
+a bug in the package, and is reported.
 
-Run the tests one at a time and without elevation. Logs, MSI files and the user's PATH from before the test go to
-<build-dir>/install-test/.
+Run the tests one at a time. Logs, MSI files and the PATH from before the test go to <build-dir>/install-test/, or to
+--work-dir.
+
+--scope user (the default) installs for the current user, without elevation.
+--scope machine installs for everyone, elevated, and only in a virtual machine: see sandbox.py and run_machine_tests.py.
 """
 
 import argparse
@@ -13,6 +16,7 @@ import ctypes
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import uuid
@@ -35,11 +39,30 @@ DATA_FILES = {"lib/deep folder/g\u0119\u015b \u65e5\u672c.txt": b"data", "lib/em
 NAMESPACE = uuid.UUID("4e0b6d1f-9352-4c7a-a83d-5b61f20c97e4")
 UPGRADE_CODE = "{" + str(uuid.uuid5(NAMESPACE, "upgrade\n" + PRODUCT_ID)).upper() + "}"
 
-PROGRAMS = Path(os.environ["LOCALAPPDATA"]) / "Programs"
+PARSER = argparse.ArgumentParser(description="Install test. Changes this machine while it runs.")
+PARSER.add_argument("--build-dir", type=Path, default=Path(__file__).resolve().parents[2] / "out/ninja/ninja-debug")
+PARSER.add_argument("--work-dir", type=Path, help="for logs and packages; default: <build-dir>/install-test")
+PARSER.add_argument("--scope", choices=["user", "machine"], default="user")
+PARSER.add_argument("--in-vm", action="store_true", help="confirms that this is a virtual machine you can throw away")
+# The paths below depend on the scope. run_test() parses again, and rejects what is unknown here.
+MACHINE = PARSER.parse_known_args()[0].scope == "machine"
+
+USER_START_MENU = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
+if MACHINE:
+    PROGRAMS = Path(os.environ["ProgramW6432"])
+    X86_PROGRAMS = Path(os.environ["ProgramFiles(x86)"])
+    START_MENU = Path(os.environ["ProgramData"]) / "Microsoft/Windows/Start Menu/Programs"
+    SCOPE_ROOT = winreg.HKEY_LOCAL_MACHINE
+    ENVIRONMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+else:
+    PROGRAMS = X86_PROGRAMS = Path(os.environ["LOCALAPPDATA"]) / "Programs"
+    START_MENU = USER_START_MENU
+    SCOPE_ROOT = winreg.HKEY_CURRENT_USER
+    ENVIRONMENT_KEY = "Environment"
 INSTALL_FOLDER = PROGRAMS / NAME
-START_MENU = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
 SHORTCUT = START_MENU / (NAME + ".lnk")
 MSI_CACHE = Path(os.environ["SystemRoot"]) / "Installer"
+ICON_CACHE = Path(os.environ["APPDATA"]) / "Microsoft/Installer"   # in user scope
 
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 INSTALLER_KEY = r"Software\Microsoft\Installer"
@@ -88,10 +111,10 @@ def folder_entries(folder, pattern="*"):
         return set()
 
 
-def user_path():
-    """The user's PATH exactly as stored: (text, registry type), or None."""
+def stored_path():
+    """The scope's PATH, the user's or the machine's, exactly as stored: (text, registry type), or None."""
     try:
-        with open_key(winreg.HKEY_CURRENT_USER, "Environment") as key:
+        with open_key(SCOPE_ROOT, ENVIRONMENT_KEY) as key:
             return winreg.QueryValueEx(key, "Path")
     except FileNotFoundError:
         return None
@@ -100,17 +123,29 @@ def user_path():
 def snapshot():
     """Every place the install can touch, as a set of paths. Equal before and after, or something was left."""
     found = set()
-    found |= folder_entries(PROGRAMS)
-    found |= folder_entries(INSTALL_FOLDER, "**/*")
-    found |= folder_entries(START_MENU, "**/*")
+    for programs in {PROGRAMS, X86_PROGRAMS}:
+        found |= folder_entries(programs)
+        found |= folder_entries(programs / NAME, "**/*")
+    for start_menu in {START_MENU, USER_START_MENU}:
+        found |= folder_entries(start_menu, "**/*")
+    found |= folder_entries(ICON_CACHE)
     found |= folder_entries(MSI_CACHE)
     hkcu, hklm = winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE
-    found.add(f"PATH {user_path()}")
+    found.add(f"PATH {stored_path()}")
     for path in ["Software", SETTINGS_KEY, r"Software\Classes", "Software\\Classes\\" + EXTENSION,
                  "Software\\Classes\\" + PROGRAM_ID, r"Software\winstaller", r"Software\winstaller" + "\\" + PRODUCT_ID, UNINSTALL_KEY,
                  INSTALLER_KEY, *(INSTALLER_KEY + "\\" + name for name in
                                   ("Products", "Features", "UpgradeCodes", "Components", "Assignments"))]:
         found |= {f"HKCU\\{path}\\{name}" for name in subkeys(hkcu, path)}
+        if MACHINE:
+            found |= {f"HKLM\\{path}\\{name}" for name in subkeys(hklm, path)}
+            # Where the registry values of an x86 app end up.
+            x86 = path.replace("Software", r"Software\WOW6432Node", 1)
+            found |= {f"HKLM\\{x86}\\{name}" for name in subkeys(hklm, x86)}
+    if MACHINE:
+        for kind in ("Products", "Features", "UpgradeCodes"):
+            path = r"Software\Classes\Installer" + "\\" + kind
+            found |= {f"HKLM\\{path}\\{name}" for name in subkeys(hklm, path)}
     found |= {f"HKLM\\{UNINSTALL_KEY}\\{name}" for name in subkeys(hklm, UNINSTALL_KEY)}
     for sid in subkeys(hklm, USER_DATA_KEY):
         for kind in ("Products", "Components", "Patches"):
@@ -139,6 +174,20 @@ def installed_apps(display_name=NAME):
             if value(root, key, "DisplayName") == display_name and not value(root, key, "SystemComponent"):
                 entries.append((value(root, key, "DisplayVersion"), value(root, key, "Publisher"), name))
     return sorted(entries, key=str)
+
+
+def installed_icon(display_name=NAME):
+    """The contents of the icon Installed Apps shows, or a message."""
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for name in subkeys(root, UNINSTALL_KEY):
+            key = UNINSTALL_KEY + "\\" + name
+            if value(root, key, "DisplayName") == display_name:
+                path = os.path.expandvars(value(root, key, "DisplayIcon") or "").split(",")[0]
+                try:
+                    return Path(path).read_bytes()
+                except OSError as error:
+                    return f"DisplayIcon is '{path}': {error}"
+    return "no entry"
 
 
 def exe_output(path):
@@ -187,8 +236,51 @@ class Session:
         return code
 
 
+    def msiexec_with_ui(self, name, msi):
+        """Installs with reduced UI, which runs InstallUISequence. Messages are recorded, never shown."""
+        self.count_ += 1
+        log = self.folder_ / f"{self.count_}-{name}.log"
+        self.last_log = log
+        # In a process of its own: the UI settings belong to a process, and a hang can be ended.
+        script = """
+import ctypes, sys
+msi = ctypes.WinDLL("msi")
+handler = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p)
+messages = []
+def on_message(context, kind, text):
+    if kind >> 24 in (0, 1, 2, 3):   # fatal exit, error, warning, user
+        messages.append(text or "")
+        return 1                     # OK
+    return 0
+callback = handler(on_message)
+msi.MsiSetExternalUIW.argtypes = [handler, ctypes.c_uint, ctypes.c_void_p]
+msi.MsiSetExternalUIW(callback, 0xF, None)
+msi.MsiSetInternalUI(4, None)        # INSTALLUILEVEL_REDUCED
+msi.MsiEnableLogW(0x1FFF, sys.argv[2], 0)
+code = msi.MsiInstallProductW(sys.argv[1], "REBOOT=ReallySuppress")
+print("\\n".join(messages))
+sys.exit(0 if code == 0 else 1 if code == 1603 else 2)
+"""
+        try:
+            result = subprocess.run([sys.executable, "-X", "utf8", "-c", script, str(msi), str(log)],
+                                    capture_output=True, text=True, encoding="utf-8", timeout=120)
+        except subprocess.TimeoutExpired:
+            print(f"  install with UI {name}: still running after 2 minutes, ended; log {log}")
+            return None, ""
+        code = {0: 0, 1: 1603}.get(result.returncode, result.returncode)
+        print(f"  install with UI {name}: exit code {code}, log {log}")
+        return code, result.stdout + result.stderr
+
+
 def app_exe(build_dir, version):
     return build_dir / "tests/install/testapp" / version / EXE_NAME
+
+
+def icon_contents(version):
+    """A 16x16 icon in one colour; another one for each version, so that an upgrade must replace it."""
+    colour = bytes([*(int(part) * 100 % 256 for part in version.split(".")), 255])
+    bitmap = struct.pack("<IiiHHIIiiII", 40, 16, 32, 1, 32, 0, 0, 0, 0, 0, 0) + colour * 256 + bytes(64)
+    return struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, len(bitmap), 22) + bitmap
 
 
 def build(build_dir, folder, version, name=NAME, exe=None, label=""):
@@ -203,9 +295,11 @@ def build(build_dir, folder, version, name=NAME, exe=None, label=""):
     shutil.copy(exe or app_exe(build_dir, version), stage / EXE_PATH)
 
     program = EXE_PATH.as_posix()
+    (folder / f"{version}.ico").write_bytes(icon_contents(version))
     config = folder / f"{version}{label}.json5"
     config.write_text(json.dumps({
         "id": PRODUCT_ID, "name": name, "version": version, "publisher": PUBLISHER,
+        "scope": "machine" if MACHINE else "user", "icon": f"{version}.ico",
         "source": f"stage/{version}{label}", "exclude": ["**/*.pdb"],
         "shortcuts": [{"name": name, "target": program}],
         "fileTypes": [{"ext": EXTENSION, "name": "winstaller {Test} [Document]", "open": program}],
@@ -232,18 +326,20 @@ def check_installed(version, name=NAME):
     apps = installed_apps(name)
     check(f"one entry in Installed Apps: {name} {version}, {PUBLISHER}",
           [app[:2] for app in apps] == [(version, PUBLISHER)], str(apps))
+    icon = installed_icon(name)
+    check(f"Installed Apps has the icon of {version}", icon == icon_contents(version),
+          icon if isinstance(icon, str) else "another icon")
 
-    hkcu = winreg.HKEY_CURRENT_USER
-    description = value(hkcu, "Software\\Classes\\" + PROGRAM_ID, "")
+    description = value(SCOPE_ROOT, "Software\\Classes\\" + PROGRAM_ID, "")
     check("the file type has its name", description == "winstaller {Test} [Document]", str(description))
     program = associated_program()
     check("the file type opens the exe", program.lower() == str(exe).lower(), program)
     # {app} keeps the '/' that follows later names, as written in the config.
-    setting = value(hkcu, SETTINGS_KEY, "Program") or ""
+    setting = value(SCOPE_ROOT, SETTINGS_KEY, "Program") or ""
     check("the registry value points at the exe", Path(setting) == exe, setting)
-    literal = value(hkcu, SETTINGS_KEY, "Literal")
+    literal = value(SCOPE_ROOT, SETTINGS_KEY, "Literal")
     check("special characters arrive unchanged", literal == "#[a]{b}", str(literal))
-    entries = (user_path() or ("", 0))[0].split(";")
+    entries = (stored_path() or ("", 0))[0].split(";")
     check("PATH has the bin folder once", entries.count(str(exe.parent)) == 1, str(entries[-3:]))
 
 
@@ -253,25 +349,30 @@ def build_versions(build_dir, folder):
 
 def run_test(description, steps, build_packages=build_versions):
     """Checks the machine is clean, runs steps(session, old_msi, new_msi), then always uninstalls and compares."""
-    parser = argparse.ArgumentParser(description=description + " Changes this machine while it runs.")
-    parser.add_argument("--build-dir", type=Path,
-                        default=Path(__file__).resolve().parents[2] / "out/ninja/ninja-debug")
-    build_dir = parser.parse_args().build_dir.resolve()
+    PARSER.description = description + " Changes this machine while it runs."
+    options = PARSER.parse_args()
+    build_dir = options.build_dir.resolve()
 
-    if ctypes.windll.shell32.IsUserAnAdmin():
+    elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    if MACHINE and not options.in_vm:
+        sys.exit("--scope machine changes the machine for every user: run it in a virtual machine, with --in-vm.")
+    if MACHINE and not elevated:
+        sys.exit("Run --scope machine elevated.")
+    if not MACHINE and elevated:
         sys.exit("Run this without elevation: it checks that the package needs none.")
     # Exact names: something else may own these, and the test must not touch it.
-    if related_products() or installed_apps() or INSTALL_FOLDER.exists() or SHORTCUT.exists():
+    if related_products() or installed_apps() or SHORTCUT.exists() or any(
+            (programs / NAME).exists() for programs in (PROGRAMS, X86_PROGRAMS)):
         sys.exit(f"{NAME} is already on this machine, whole or in part. Nothing was changed.")
 
-    if NAME.lower() in (user_path() or ("", 0))[0].lower():
-        sys.exit(f"The user's PATH already has a {NAME} folder. Nothing was changed.")
+    if NAME.lower() in (stored_path() or ("", 0))[0].lower():
+        sys.exit(f"The PATH already has a {NAME} folder. Nothing was changed.")
 
-    folder = build_dir / "install-test"
-    folder.mkdir(exist_ok=True)
+    folder = options.work_dir.resolve() if options.work_dir else build_dir / "install-test"
+    folder.mkdir(parents=True, exist_ok=True)
     old_msi, new_msi = build_packages(build_dir, folder)
     session = Session(folder)
-    (folder / "path-before.json").write_text(json.dumps(user_path()), encoding="utf-8")
+    (folder / "path-before.json").write_text(json.dumps(stored_path()), encoding="utf-8")
     before = snapshot()
 
     try:

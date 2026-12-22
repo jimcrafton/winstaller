@@ -8,8 +8,8 @@ CHANGES THIS MACHINE while it runs; see harness.py. One case per run, so that a 
 import struct
 import sys
 
-from harness import (EXE_NAME, EXE_PATH, NAME, PROGRAMS, START_MENU, app_exe, build, check, check_installed, exe_output,
-                      installed_apps, related_products, run_test)
+from harness import (EXE_NAME, EXE_PATH, NAME, PROGRAMS, START_MENU, X86_PROGRAMS, app_exe, build, check, check_installed, exe_output,
+                      installed_apps, related_products, run_test, stored_path)
 
 NEW_NAME = NAME + " Renamed"
 
@@ -34,12 +34,16 @@ def architecture_packages(build_dir, folder):
 def architecture_steps(session, old_msi, new_msi):
     print("Install 1.0.0 for x86")
     check("installs", session.msiexec("install-x86", "/i", old_msi) == 0)
-    check("the x86 exe is installed", (PROGRAMS / NAME / EXE_PATH).exists())
+    check("the x86 exe is installed", (X86_PROGRAMS / NAME / EXE_PATH).exists())
 
     print("Upgrade to 1.1.0 for x64")
     check("upgrades", session.msiexec("upgrade-x64", "/i", new_msi) == 0)
     check("Windows Installer knows one version", len(related_products()) == 1, str(related_products()))
     check_installed("1.1.0")
+    if X86_PROGRAMS != PROGRAMS:
+        check("the x86 folder is gone", not (X86_PROGRAMS / NAME).exists())
+        old_entry = str(X86_PROGRAMS / NAME).lower()
+        check("the x86 folder is gone from PATH", old_entry not in (stored_path() or ("", 0))[0].lower())
 
 
 def name_packages(build_dir, folder):
