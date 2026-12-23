@@ -5,7 +5,7 @@
 
 Companion docs: `ide-plan.md` (the IDE's milestones), `storage-and-caching.md` (caches), `nextgen-editor-plan.md`
 (struct layout, CFG ribbon, ownership tracing), `bluesky/bluesky.md` (feasibility of the visualization ideas),
-`class-view-plan.md`, `ide-bob-plan.md`, `ide-claude-panel-plan.md`, `debugger-plan.md`, `msi-tool-plan.md` (feature 38).
+`class-view-plan.md`, `ide-bob-plan.md`, `ide-claude-panel-plan.md`, `debugger-plan.md`, `msi-tool-plan.md` (feature 40).
 
 ## Thesis
 
@@ -60,7 +60,7 @@ All on the existing libclang session and project index. No new dependency.
 |---|---|---|---|
 | 20 | Go to definition / declaration (F12, Ctrl+click), switch header/source | `clang_getCursorDefinition` on the open session; the index for other files; declaration extents (CL-3a) pair `.h`/`.cpp` | New (explorer has it) |
 | 21 | Find references in the editor (Shift+F12), with the kind filter | `ProjectIndex::referencesTo(usr)` (CL-3a) + a results panel; this is most of feature 10 | New UI, data built |
-| 22 | Code completion and signature help | `clang_codeCompleteAt` on the session (its preamble makes it fast); must be measured on LLVM | New |
+| 22 | Code completion and signature help | `clang_codeCompleteAt` on a **separate completion translation unit** per active editor, with `CacheCompletionResults`, refreshed when idle; not on the diagnostics session (benchmark baseline, below) | New |
 | 23 | Hover info: type, doc comment, size/alignment, constant value | cursor type + `clang_Cursor_getRawCommentText`; folds in feature 14 | New |
 | 24 | Go to symbol in file / workspace (Ctrl+Shift+O / Ctrl+T) | the outline and the index | New |
 | 25 | Find in files | Find bar's UI over the folder; editable multibuffer (CCE-24) later | New |
@@ -68,7 +68,19 @@ All on the existing libclang session and project index. No new dependency.
 | 27 | Format document / selection / on save | `clangFormat`, already linked; `.clang-format` wins | New |
 | 28 | Quick fixes from diagnostics (Ctrl+.) | `clang_getDiagnosticFixIt`; bob's fix-its (B-2) use the same UI | New |
 
-### 34. New Project, New File, Add Target — *New* (2026-12-21)
+### 34. New Project, New File, Add Target — *New* (2026-12-21); **priority raised 2026-12-22**
+
+**Priority (user, 2026-12-22):** using the IDE day to day, not being able to create things is a gap felt at once. 34 now
+comes first, ahead of Python scripting (see "Proposed sequencing"), in the step order below. The smallest, most-used
+piece goes first.
+
+| Step | Content | Why this order |
+|---|---|---|
+| NP-0 New File | Ctrl+N and File → New File: name, folder (default: the active document's), kind (`.cpp`/`.h` pair, `.h`, `.cpp`, `.newui`, `.json5`, `.md`, plain). Explorer context menu "New File…" / "New Folder…" on a folder. A source file is offered "Add to target: <target>" (the target that already holds files in that folder, chosen in the dialog), through the CMake edit service (`cmake_add_source`). Opens the file. | Used every day; everything it needs exists (the CMake edit service, the explorer) |
+| NP-1 Add Target | Project → Add Target: executable, static library, shared library, GoogleTest; name, folder, sources, link to existing targets. The CMake edit service's planned `add_executable` / `add_library` writer, placed after the last target in the chosen `CMakeLists.txt` (or a new `add_subdirectory`). For a bob folder, a new entry in `bob.json5`. Reconfigures. | New Project's first target uses it |
+| NP-2 New Project | File → New Project with the templates below, the dialog, opening the new folder and configuring it | Needs NP-1 |
+| NP-3 More templates | Shared library and the DLL host program, bob templates, C++ app + bob DLL, newui app, the dependency choice (local checkout or fetch) | Each a template folder plus checks |
+| NP-4 Claude | MCP tools `new_file`, `add_target`, `new_project` (after PY-1, or written against its host interfaces) | Claude creates files today with `edit_document` on a path that doesn't exist yet: check what that does, and make it either work or refuse clearly until NP-4 |
 
 Today the IDE only opens a folder that already holds a project: no New Project, no New File (`build.createBobProject`
 only drafts a `bob.json5` from `.bob` files already there; the CMake edit service edits existing files; Add class
@@ -242,7 +254,167 @@ newui (it shouldn't depend on Python).
 Viability: Now. No new subsystem beyond what curvy already runs; PY-1's refactor is the main cost and pays off for MCP too.
 On Linux/macOS (feature 36) it rides on the same runtime approach curvy will need.
 
-### 38. Build Installer (Windows) — *New* (2026-12-21)
+### 38. Terminal panel, and Claude's shell in it — *New* (2026-12-22)
+
+A real shell in a dock panel: PowerShell, cmd, or a developer prompt. `ide-plan.md` "Later" has listed "a terminal pane"
+since the start, but nobody had designed it. It isn't feature 37's console, which is a Python REPL for scripting the IDE.
+Both can be tabs in the bottom dock.
+
+**Why now (user, 2026-12-22).** Asked to "run gui tests", the Claude panel could build but not run them. It has no
+shell, and the only way it can start a program is `debug_launch` (`ide-claude-panel-plan.md` §10). Claude Code in Visual
+Studio has a shell, but its commands run where nobody sees them, and a shell write gets around the VS diff gate. A
+terminal panel gives the user a shell in the IDE. It can also give Claude a shell whose commands you watch as they run
+and can stop, which keeps the Claude panel's "you see what Claude does" rule.
+
+**Design:**
+- **ConPTY** (`CreatePseudoConsole`, Windows 10 1809 and later), not just redirected pipes: colours, progress bars,
+  `cls`, cursor movement and interactive programs (gtest's colour output, `git add -p`) work. Windows only; on Linux and
+  macOS (feature 36) the same session class sits on `forkpty`.
+- **The shell runs under `build::Process`'s job object** (ConPTY's child attached to it). Closing a tab, the panel or
+  the IDE ends the whole tree it started.
+- **A VT parser and a character grid view.** VT/xterm sequences (SGR colours including 256 and truecolor, cursor
+  movement, erase, alternate screen, OSC title), into a grid with scrollback (10,000 lines by default), selection, copy
+  and paste, resize (`ResizePseudoConsole`), and find. This is most of the work. The view is a `newui::SubView` in the
+  IDE (`ide/`), not in NativeEditControls, since it isn't a text editor.
+- **Profiles** in settings (`terminal.profiles`): PowerShell, cmd, and **Developer PowerShell**, which runs the preset's
+  `vcvars64.bat` first (CLAUDE.md's build recipe in one tab). Every profile starts in the open folder. Several tabs, each
+  with its own shell. Opening another folder leaves running tabs alone and starts new ones in the new folder.
+- **Links in the output:** `file(line,col)`, `file:line:col` and gtest's `file(line): error` become clickable when
+  they name a file under the open folder. They use the same parser as the Problems list.
+- **Environment:** the IDE's environment, minus the credential variables the Claude sidecar strips
+  (`ide-claude-panel-plan.md` §5a), so a `claude` started in the terminal can't bill an API account by accident.
+
+**Claude's shell (after the panel works).** A new IDE tool `terminal_run {command, profile?, timeoutSeconds?, wait?}`.
+It runs the command in a terminal tab of its own, marked "Claude", where it shows as it runs, and answers with the exit
+code and the last lines of output (`terminal_output` / `terminal_cancel` for long runs). The engine's built-in
+`Bash`/`PowerShell` stay disallowed in the sidecar: Claude's shell is this tool, so it always runs in view and under the
+IDE's approvals.
+- **Approval:** asked every time by default; the card shows the full command. A per-folder *Always allow* list of
+  command prefixes (`cmake --build`, `out\...\*_tests.exe`) in `claudeAlwaysAllow` (private state, never the project's).
+- **Edits:** a shell command can write files the editor never sees. When a `terminal_run` ends, the IDE reloads the
+  open documents whose files changed (the disk-change rule), and lists the changed files under the folder in the turn
+  summary ("changed by a command", not undoable by "Undo this turn"). The card says so.
+- Outside MCP clients get the same tool at the standard policy level.
+- The C-8 run tools (`ide-claude-panel-plan.md` §10) remain the structured way to run tests (a gtest summary, a target
+  by name, ask once). The terminal covers everything else.
+
+**Steps:**
+
+| Step | Content |
+|---|---|
+| TM-0 | Spike: ConPTY + job object running `pwsh`, raw output into the Output panel; check gtest colour output, Ctrl+C, resize, and that closing ends the tree |
+| TM-1 | VT parser (pure, unit-tested on recorded output from PowerShell, cmd, cmake, ninja, gtest, git) and the grid model with scrollback |
+| TM-2 | Terminal panel: grid view, input (keys, paste, Ctrl+C), selection and copy, resize, tabs, profiles including Developer PowerShell, file links, find |
+| TM-3 | `terminal_run` / `terminal_output` / `terminal_cancel` (against PY-1's host interfaces), Claude tab, approval rule and Always-allow prefixes, changed-file reload and turn-summary rows |
+
+**Tests:** unit tests for the VT parser (each sequence; split reads; invalid input) and the grid (wrap, scroll, alternate
+screen, resize). GUI tests: open a terminal, type `echo hi`, see it; Ctrl+C stops `ping -t`; a `file(12,3)` link opens the
+file at that line; closing the tab ends a child it started. With the fake sidecar: `terminal_run` asks, runs in the Claude
+tab, answers the exit code; a command that writes a file under the folder reloads its open document and shows in the
+turn summary.
+
+Viability: Now. TM-0 to TM-2 touch no other lane's files (a new `ide/terminal/`, a menu item). TM-3 is a new MCP tool, so
+it waits for PY-1 (lane 1) or is written against its host interfaces. Risk: the grid view's text drawing goes through
+newui's text APIs, which lane 2 is changing; keep that layer thin.
+
+### 39. Toolbars — *New* (2026-12-22)
+
+**Why (user, 2026-12-22).** The IDE has menus and keys but no toolbars. Toolbars dock at the top: a base toolbar, plus
+toolbars that areas and editors add. The Designer's toolbar moves there, and Claude, Build and Debug get their own.
+
+**What exists:**
+- newui's `Toolbar`, `ToolbarButton` (icon, text, toggle) and `ToolbarSeparator` (`controls.h`).
+- `CommandsController` (`ide/CommandsController.h`): every action is a `Command` with an id, `run`, `enabled` and a
+  key. Menus only name ids (`bindMenus`). Toolbars do the same, so nothing is written twice.
+- The Designer's bar today: the VSIX-era `Workspace::topBar()` (New, Open, Save, Undo, Redo, the surface switcher)
+  inside `DesignerView`, inside the tab. It is shared with the frozen VSIX and the testharness.
+- The Build panel's own toolbar row (`buildpanel.newui` `buildToolbar`: preset, target, Configure, Build, Rebuild,
+  Clean, Cancel).
+
+**Design:**
+- **The toolbar tray:** a band under the menu bar, the full window width. It holds toolbars left to right, wrapping to
+  a second row when they don't fit (rebar-like). A toolbar that still doesn't fit gets an overflow chevron (») with
+  the rest as a menu. There are no floating toolbars and no other docking sides for now.
+- **Toolbars are data, items are command ids.** A `ToolbarSpec` has an id, a title, a context and items. The item kinds:
+  - a command button
+  - a toggle command (the `Command` gains `checked`)
+  - a drop-down bound to a model (the preset and target)
+  - a separator
+  - a custom view, from a factory, for the rare item that is neither
+- `Command` gains `title`, `icon` and `tooltip`. The tooltip adds the key ("Build (Ctrl+Shift+B)"). Menus can show
+  the same icons.
+- **Enabled and checked state:**
+  - `CommandsController` gets `invalidate()`. The places whose state commands read call it: active document changed,
+    build started or finished, debugger state changed, Claude turn started or finished, the Designer's selection or
+    undo stack changed.
+  - The tray re-reads its items' `enabled` / `checked` once per posted, coalesced refresh. No polling on idle.
+- **Contexts:** a toolbar is shown always (Standard, Build, Debug, Claude), or only while its context holds. For now
+  the one context-only toolbar is the Designer's, shown when the active tab is a Designer.
+  - A context toolbar appears and disappears in place, at the end of the first row, so it doesn't push the others
+    around.
+  - The Debug toolbar is always shown. Its step buttons are disabled until a session is paused, rather than the
+    toolbar appearing only while debugging; that keeps the layout still.
+- **The toolbars:**
+  - **Standard:** New File (feature 34 NP-0), Open Folder, Open File, Save, Save All, Undo, Redo, Find. Save, Undo and
+    Redo act on the active document, the Designer included. That replaces the Designer bar's own New, Open, Save, Undo
+    and Redo.
+  - **Build:** the preset and target drop-downs, Configure, Build, Rebuild, Clean, Cancel. They move out of the Build
+    panel, whose row goes, so the panel is only its output; the panel keeps a Cancel next to a running build's output.
+  - **Debug:** Start Debugging / Continue (F5), Run Without Debugging (Ctrl+F5), Break, Stop, Restart, Step Over, Step
+    Into, Step Out, Toggle Breakpoint, Attach. Start and Continue are one button that changes with the state.
+  - **Claude:** Ask Claude about the selection, Fix Problem, Fix Build Errors, Stop, New Conversation, Show Claude,
+    and a small usage read-out ("5h 2%", a custom item fed by `UsageTracker`) that opens the Usage panel.
+  - **Designer** (contextual), migrated from `Workspace::topBar()`: the Design / Source switch, the arrange operations
+    the Designer already has (`designer_edit`'s align, distribute, match size, z-order), Toolbox and Properties
+    toggles, Create Controller, Ask Claude about the selection. New / Open / Save / Undo / Redo go to Standard.
+- **Migrating the Designer's bar:** `DesignerView` gets an option not to build `Workspace`'s top bar. The IDE sets it,
+  and the VSIX and testharness keep their bar (the VSIX is frozen: keep it building, no new work). The Designer's
+  actions become `designer.*` commands whose `enabled` checks for an active Designer tab, so MCP's `list_commands` /
+  `run_command` reach them too.
+- **The user's choice:**
+  - View → Toolbars, and a right-click on the tray, list every toolbar with a check mark to show or hide it.
+  - Order, rows and hidden toolbars are kept in the user settings (`toolbars.layout`), not per folder.
+  - "Reset toolbars" is beside the existing "Reset layout".
+  - Dragging a toolbar by its grip to reorder it comes later.
+- **Look:** 16 px icons and text-free buttons by default, with the title and key in the tooltip. A per-toolbar "Show
+  text" option. Icons come from the existing icon set (light and dark variants) and are re-read on a theme change
+  (IDE-08). The tray uses the window's chrome roles, so it follows dark mode.
+
+**Ownership (CLAUDE.md):**
+- `ToolbarTray : newui::SubView`, owned by the IDE window's root view, under the menu bar.
+- Each toolbar is a `newui::Toolbar` owned by the tray.
+- `ToolbarsController : newui::Controller`, owned by `IdeWindowController`, keeps the specs, builds the tray's toolbars
+  from them and refreshes them on `invalidate()`.
+- Areas register their specs in `bind()`, as they register commands today. Specs are plain data.
+- If the tray proves itself (a second app wants one), it is a candidate for newui, under the same rule as
+  `StackedBar` (`ide-claude-panel-plan.md` §12.4).
+
+**Steps:**
+
+| Step | Content |
+|---|---|
+| TB-0 | `Command` title, icon, tooltip and `checked`; `invalidate()` and the coalesced refresh; `ToolbarTray`, `ToolbarsController`, `ToolbarSpec`; the Standard toolbar |
+| TB-1 | Build and Debug toolbars; the Build panel's row moves out; drop-down items bound to the preset and target |
+| TB-2 | The Designer toolbar: `designer.*` commands, `DesignerView`'s option to leave out `Workspace`'s bar, the contextual show and hide |
+| TB-3 | The Claude toolbar and its usage read-out |
+| TB-4 | View → Toolbars, the tray's context menu, the kept layout, Reset toolbars, overflow chevron, "Show text" |
+
+**Tests:**
+- Unit tests: spec to items, enabled and checked refresh after `invalidate()`, context visibility, the layout's
+  round trip, unknown command ids reported (as `bindMenus` does).
+- GUI tests:
+  - the Build button builds, and is disabled while a build runs
+  - the Designer toolbar appears with a Designer tab and goes when another tab is active
+  - Step Over is enabled only while paused
+  - hiding the Claude toolbar survives a restart
+  - the tray follows a theme switch
+
+Viability: Now.
+- Touches `ide/` (window, commands, the build and debug areas) and one option in `DesignerView`.
+- Shares menu and command registration with every lane, so its conflicts are small and frequent: land TB-0 quickly.
+- TB-1's preset and target drop-downs are the Build panel's existing controls moved, not new code.
+
+### 40. Build Installer (Windows) — *New* (2026-12-21)
 
 A GUI app usually needs an installer. The IDE drives existing packagers and our own small MSI tool; no installer engine
 or visual installer designer in the IDE.
@@ -266,7 +438,11 @@ MSIX only for the Microsoft Store. **WiX is ruled out** (user's decision: too ha
 
 ### 1. Never block a keystroke; layer semantics asynchronously — *Partly built*
 - Lexical highlighting on a worker: built (a whole-document pass each time). Keeping one `lex::SyntaxHighlighter` per
-  document (CCE-11): only if the benchmark needs it.
+  document (CCE-11): **stays parked** after the 2026-12-21 baseline (whole-document pass median 0.16 ms, 9.2 ms for
+  the largest own file; over 10 ms only on 6,000+-line generated or vendored files). Revisit for 10,000+-line files.
+- **Opening a large file costs about 1 s on the UI side** (4,153 lines: 1,082 ms; a 20-line file: 110 ms; target
+  500 ms), while typing in it costs no more than in a small file. Something runs over the whole file at open
+  (highlight application, folds, layout or measuring, the C++ editor's setup): profile it, then fix.
 - Semantic tokens from the libclang session, overlaid when ready, keyed by document version so stale results are
   dropped: **to build** (feature 26).
 - Preamble reuse: built in libclang (CCE-17). Persisting preambles to disk: `storage-and-caching.md` C1.
@@ -295,6 +471,113 @@ MSIX only for the Microsoft Store. **WiX is ruled out** (user's decision: too ha
   "blast radius" idea); `-ftime-trace` import; include cleanup and forward-declaration suggestions through the
   `clang-include-cleaner` library.
 
+#### 5a. Structured build logs, per product (proposed 2026-12-22)
+
+**Question (user, 2026-12-22):** should a program's build log sit under its Build Time item in the Products tab, and
+can the logs be made more helpful, or visualised, to track problems down?
+
+**Today:**
+- The Products tab's Build Time node is static, from the CMake model: Sources and Links
+  (`ExplorerModel.cpp`, `buildProducts`).
+- A build's output is one flat line stream in `BuildSession` (`output()`, at most 50,000 lines) plus a diagnostics
+  list. No line is tied to a target, a step or a time.
+- Problems shows the diagnostics. The Build panel shows the raw stream.
+
+**Answer: yes, as a structured record of the last build, not the raw text.** Raw log text in a tree is no easier to
+read than in the Output panel. The win is splitting it by target and step, so each product shows its own part.
+
+**The build record (`build::BuildRecord`, plain data, the core of everything below):**
+- **Steps:** one per command the build ran (compile a file, link, a custom command, a CMake re-run). Each has its
+  target, its kind, the source or output file, its start and end times, its status (ok, failed, skipped because a
+  dependency failed, up to date), its own output lines, and its diagnostics.
+- **Where the facts come from:**
+  - **Ninja** (the IDE's `ninja-*` presets):
+    - `.ninja_log` gives each output's start and end in ms, which is exact for parallel builds.
+    - Ninja prints each command's output as one block after a `[n/m]` status line, so blocks don't interleave.
+    - An output file maps to its target through the File API model: object files sit under
+      `CMakeFiles/<target>.dir/`, and the link output is the target's artifact.
+  - **MSBuild** (the `x64-*` presets): run with `-bl` and read the binary log (project, target and task tree, with
+    times and messages). Failing that, parse the `N>` node prefixes and `Project.vcxproj ->` lines.
+  - **bob:** the backend reports its steps itself (the bob plan's B-3 onward).
+- **Kept per folder:** the last 20 records, in the folder's private state, so "slower than last time" and "was this
+  failing before" can be answered.
+
+**In the Products tab:** under each product's Build Time, a **Last build** node beside Sources and Links, for example
+"failed, 2 errors · 41 s · 12:03". Its children:
+- **Errors and warnings:** that target's only, grouped by file, the first error marked (below).
+- **Slowest steps:** the five longest compiles, and the link, with their times. A click opens the file.
+- **Log:** opens the Build output filtered to this target's steps, where each step's lines fold under its status
+  line.
+- **"Skipped: <dependency> failed"** when the target never built because something it needs failed. That is the
+  most common confusing case.
+- A product row's detail shows the state at a glance: a red or green mark and the time.
+
+**Making the logs more helpful (each from the record, no new tool):**
+1. **The first error first.** A C++ build's later errors are often consequences of the first. Problems and the Last
+   build node sort each file's first error to the top, marked "first". Errors after it in the same translation
+   unit fold under it as "12 more in this file, probably follow-ons".
+2. **Template and include chains folded.**
+   - What gets folded: MSVC's "see reference to … being compiled" and clang's "in instantiation of" and "in file
+     included from" lines.
+   - How: they fold into one expandable chain under the error, shown as a stack (outermost first), each line clickable.
+   - This feeds feature 3 (Readable diagnostics).
+3. **Link errors explained:**
+   - LNK2019 / undefined reference: the symbol is demangled (`UnDecorateSymbolName`), and the index is asked where
+     it is defined. When it is in a file of another target, the IDE offers "Link X to Y?", a quick fix through
+     the CMake edit service (`cmake_add_link`). When no file defines it, the declaration is found instead
+     ("declared in a.h:12, never defined").
+   - LNK2005 (duplicate symbol): both object files, and the targets they come from.
+   - LNK1104 (cannot open file): when the file is a running program, its process name and pid ("codetools.exe is
+     running (pid 4120): close it, or build into another preset"), the case seen 2026-12-22.
+4. **Noise folded:** successful `[n/m] Building CXX object …` lines collapse into one progress line per target. A
+   failing step's full command line is kept but folded ("show command").
+5. **Why it rebuilt:** for an unexpectedly large rebuild, Ninja's `-d explain` (run on request) names the file that
+   made each target out of date. Linked with the include graph's impact ranking, it shows "changing x.h recompiled
+   214 files".
+6. **Compared with the last build:** a step much slower than in the last records is marked (">2× slower than
+   usual"). A target that newly fails after a success says which files changed between the two (from git status,
+   feature 35a).
+
+**Visualisations:**
+1. **Build timeline** (the main one), in a Build Insight tab beside the Build output.
+   - A Gantt chart from the record: one lane per parallel job, one bar per step, coloured by target, failed steps in
+     the error colour.
+   - It shows at a glance the long poles (one huge TU), idle cores, and serial links at the end. The critical path
+     (the chain of steps the build's end waited on) is outlined.
+   - Hovering a bar shows the step and its time; clicking opens the file or the step's log. Zoom and pan follow the
+     class diagram canvas's gestures.
+2. **Time per target:**
+   - A `StackedBar` per target (compile, link, custom), sorted by total.
+   - This is `StackedBar`'s second user, which is what qualifies it to move into newui (`ide-claude-panel-plan.md`
+     §12.4).
+3. **Inside one slow translation unit:**
+   - The existing `-ftime-trace` import idea, for clang and clang-cl: parsing per header, template instantiation, and
+     code generation, as a flame chart for that file.
+   - MSVC has `/Bt+` (front end versus back end), which gives a coarse split.
+   - Offered on a slow step ("Why is this slow?"): rebuild that one file with the flag, then show the chart.
+4. **Target graph:** targets and their links as boxes in build order. Failed ones are red, and ones skipped because
+   of a failure are grey with a line to the cause. The class diagram canvas can draw it.
+
+**Steps:**
+
+| Step | Content |
+|---|---|
+| BI-0 | `BuildRecord` from Ninja (`.ninja_log` + the block-per-command output + the File API mapping); kept per folder; unit tests on recorded logs (success, a compile error, a link error, a skipped target, a cancelled build) |
+| BI-1 | Products tab: Last build under Build Time; product row state; the Build output filtered per target with steps folded |
+| BI-2 | The helpers: first error first, chains folded, LNK2019 / LNK2005 / LNK1104 explained (with the add-link quick fix), noise folded |
+| BI-3 | Build timeline and time per target (`StackedBar`) |
+| BI-4 | MSBuild through `-bl`; "Why it rebuilt" (`-d explain`); comparison with past builds; `-ftime-trace` / `/Bt+` per file; the target graph |
+
+**Tests:**
+- Unit: the record from captured Ninja and MSBuild outputs; target mapping when parallel steps finish out of order;
+  first-error ordering; chain folding (MSVC and clang samples); link-error parsing and demangling.
+- GUI: a build of a fixture with a compile error in one target shows Last build "failed, 1 error" under that
+  product only, and "Skipped" under one that depends on it; the timeline shows one bar per step.
+
+Viability: Now for BI-0 to BI-3 (Ninja is the IDE's own generator, the File API model exists, the build session
+captures everything already). BI-4's MSBuild binary log needs its reader (a documented format; the
+`MSBuild.StructuredLogger` reader is .NET, so a small C++ reader of the parts used).
+
 ### 6. Safety by default — *Planned*
 - `-Wdangling` and `lifetimebound` warnings and selected `bugprone-*` checks on by default.
 - Static Analyzer on demand for the current function, path shown ending where the value dies. Same engine as the
@@ -309,6 +592,15 @@ MSIX only for the Microsoft Store. **WiX is ruled out** (user's decision: too ha
 - Built: `projectindex` with per-root cache, unsaved buffers, members and references.
 - To build: two-tier index (dynamic + sharded background), memory cap, visible "indexing N of M". SQLite
   persistence is parked (SE-23). Caching detail: `storage-and-caching.md` Part 1.
+- **Benchmark baseline (2026-12-21/22):** the index scales well across workers (4 → 8 threads ×1.90, 8 → 15 ×1.40 on 8
+  cores; keep the default of all threads but one), but each file costs about 5 s on one worker, twice the editor's
+  first parse, because it parses with `CXTranslationUnit_KeepGoing` only and so compiles every inline function body
+  in every header. This repo's 832 files: 645 s cold, 686 MB after, 3.5 GB peak (140–220 MB per worker).
+- **Next step:** skip function bodies in included headers, with a preamble as the session does
+  (`SkipFunctionBodies | LimitSkipFunctionBodiesToPreamble`); expected to roughly halve the cost per file. Keep
+  references made inside inline functions of the project's own headers by indexing each project header once on its
+  own, with bodies (the "headers indexed once" goal above). Headers outside the roots (STL, Windows, Clang) are always
+  skipped.
 
 ### 9. Call and type hierarchies — *Planned*
 - Incoming/outgoing calls (the index's call references); override chains (CL-0 has bases/derived).
@@ -425,16 +717,19 @@ milestone 4 on 2026-12-15, since those views land better in an editor people alr
 
 | Milestone | Features | Why |
 |---|---|---|
+| **Now, first: creating things** (raised 2026-12-22) | 34: NP-0 New File, NP-1 Add Target, NP-2 New Project, then NP-3; NP-4 after PY-1 | The user found it missing in daily use; small, and touches no other lane's files except menu registration |
 | **M4 first: Python scripting** | 37 (PY-0 to PY-3; PY-4 with the rest of M4) | The user wants it soon; reuses curvy's; PY-1's host interfaces also serve MCP and M4 |
-| **M4: C++ language core** | 20–28 (navigation, completion, hover, search, format, quick fixes), 1 (semantic layer), 2 (transparency), 34 (New Project / File / Target) | Table stakes; data already exists; measure on LLVM as it goes |
+| **M4: C++ language core** | 20–28 (navigation, completion, hover, search, format, quick fixes), 1 (semantic layer), 2 (transparency) | Table stakes; data already exists; measure on LLVM as it goes |
 | **M5: analysis views** (was "milestone 4" in ide-plan) | 12 (layout + vtable), CFG ribbon, 6 (safety + ownership tracing), 3, 4 | `nextgen-editor-plan.md` order: layout → CFG → ownership |
 | M6: project-scale | 5 (build impact, include-cleaner), 8 (two-tier index), 9, 15, 17, 13, 29 | Needs the index work and stable parsing |
 | M7: refactoring and search | 7 (tidy fixes), 16, 11, 30 | Builds on the class-edit path |
 | Quick wins, any time | 31 (assembly view), 32 (GoogleTest), 33 (live project checks), 35a (git status + gutter change bars) | Cheap, mostly independent of the milestones |
+| Toolbars, soon | 39: TB-0 first (small, touches shared command registration), then TB-1 to TB-4 | Asked for by the user 2026-12-22; the Designer's bar moves into it |
+| Terminal, soon | 38: TM-0 to TM-2 any time; TM-3 (Claude's shell) after PY-1 | Unblocks Claude running tests and scripts in view; the user's shell in the IDE |
 | Git, after 35a | 35b (diff view, changes panel, blame, branches/push/pull, commit message), then 35c (conflicts, merge editor, history) | 35b alongside M4/M5; 35c on demand |
 | Ports (Linux, then macOS) | 36: newui branch merge, headless Linux, editors into the view tree, IDE window, LLDB backend, GUI driver | Steps 1–3 can run alongside M4; editors into the view tree helps Windows too |
-| Installers | 38: template install rules with 34, then the Build Installer command (Inno, zip); settings page later | Small once 34 exists |
-| `winstaller`, the MSI tool (own repo, any time) | 38: MS-0 to MS-3 in `msi-tool-plan.md`; MS-4 connects it to the IDE | Independent of the IDE until MS-4 |
+| Installers | 40: template install rules with 34, then the Build Installer command (Inno, zip); settings page later | Small once 34 exists |
+| `winstaller`, the MSI tool (own repo, any time) | 40: MS-0 to MS-3 in `msi-tool-plan.md`; MS-4 connects it to the IDE | Independent of the IDE until MS-4 |
 | Research, demand-driven | 18, 19, the register's Research rows | Spike first |
 
 ### Parallel work (2026-12-21)
@@ -446,7 +741,7 @@ files, or a different repo.
 |---|---|---|---|---|
 | **1. Scripting** (main line) | 37: PY-0 → PY-3 | New `src/scripting/`, console panel, Python CMake, `lex` Python lexer; PY-1 refactors `ide/Mcp*.cpp` | Now | Anything that adds MCP tools |
 | **2. newui branch merge** | 36 step 1: newui `cpptools` + `linuxport` + `macport` | **The newui repo** | Now | cpp_codetools moving to the merged branch (a short adaptation branch after, mostly newui's text API changes) |
-| **3. Self-contained new code** | 34 (New Project templates, Add Target); COFF → LLVM object library; 36 step 2 pieces (`process.cpp` on POSIX, MCP pipe → Unix socket, CMake guards); doc and tracker drift fixes | `src/cmakemodel`, templates, `src/analysis/coffobj.cpp`, `src/build/process.cpp`, `src/mcp/pipe.cpp` | Now | — (34's MCP tool after PY-1) |
+| **3. Self-contained new code** | 34 first (NP-0 New File, NP-1 Add Target, NP-2 New Project, NP-3 templates; priority raised 2026-12-22); COFF → LLVM object library; 36 step 2 pieces (`process.cpp` on POSIX, MCP pipe → Unix socket, CMake guards); doc and tracker drift fixes | `src/cmakemodel`, templates, `src/analysis/coffobj.cpp`, `src/build/process.cpp`, `src/mcp/pipe.cpp` | Now | — (34's MCP tool after PY-1) |
 | **4. Editors into the view tree** | `ide-plan.md` open question 3; 36 step 3 | `NativeEditor` and its four subclasses, `DocumentTabs` | Now | Every editor feature: 20–28 in the editor, 35a's gutter |
 
 Later, also separate: the LLDB backend (a new file behind `include/dbg/session.h`; needs a Linux or Mac machine),
@@ -509,7 +804,11 @@ opaque macros, index memory.
 - Owning what clangd solves: TU scheduling, cancellation, memory. Study clangd before designing feature 1's scheduler.
 - Async results must be version-stamped against the text.
 - Headers with no primary TU are the hardest case for features 1, 2 and 22.
-- Completion latency on LLVM is the riskiest number in M4; measure it in the first week.
+- Completion latency on LLVM is the riskiest number in M4; measure it in the first week. On this repo (2026-12-21):
+  461 ms median with the session's options (target 100 ms); 47 ms with `CacheCompletionResults`, which makes every
+  reparse 4.3× slower. Hence feature 22's separate completion translation unit. Measured 2026-12-22: a request right
+  after an edit, with no reparse, costs the same (46 ms median), so that unit answers at once and refreshes only when
+  idle. Open: `templateanalysis.cpp` still takes 250 ms with the cache.
 - Benchmarks: `bench/` (`cpptools_bench`, `codetools_bench_gui`) and `tools/bench/run_bench.ps1`, described with
   proposed targets in [benchmarks.md](benchmarks.md) (2026-12-21). Run them before and after each M4 feature.
 
@@ -522,7 +821,7 @@ Not fixed here; listed so they get fixed.
 - `bluesky/project-tracker.xlsx` (Summary snapshot 2026-09-19) is behind the plan docs: BOB-02 says Not Started (B-2
   built); BOB-01 In Progress (B-1 built); F-05 and KG-10 are superseded by CCE-16 and the project index; CCE-18 was
   decided 2026-12-15; SE-06/07/08/10 predate the IDE explorer and the CMake edit service; no rows for marking menus,
-  the Figma compiler, the JSON5 diff visualizer, features 20–38, or the 2026-12-21 new ideas.
+  the Figma compiler, the JSON5 diff visualizer, features 20–40, or the 2026-12-21 new ideas.
 - `ide-plan.md` open question 3 (editors in the view tree) was to be decided during I-0 and is still open; the unified
   `.h`/`.cpp` view, inline peek and the Linux/macOS ports (feature 36) depend on it.
 - Duplicates: `Next-Generation C++ Code Visualization Editor-plan.md` and `c++code-viz-plan.md` are in both `docs/`

@@ -176,18 +176,18 @@ def installed_apps(display_name=NAME):
     return sorted(entries, key=str)
 
 
-def installed_icon(display_name=NAME):
-    """The contents of the icon Installed Apps shows, or a message."""
-    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        for name in subkeys(root, UNINSTALL_KEY):
-            key = UNINSTALL_KEY + "\\" + name
-            if value(root, key, "DisplayName") == display_name:
-                path = os.path.expandvars(value(root, key, "DisplayIcon") or "").split(",")[0]
-                try:
-                    return Path(path).read_bytes()
-                except OSError as error:
-                    return f"DisplayIcon is '{path}': {error}"
-    return "no entry"
+def installed_icon(product_code):
+    """The contents of the icon Installed Apps shows for an MSI, or a message."""
+    # Windows Installer keeps the path itself; it writes no DisplayIcon value to the Uninstall key.
+    path = ctypes.create_unicode_buffer(1024)
+    size = ctypes.c_ulong(len(path))
+    result = ctypes.windll.msi.MsiGetProductInfoW(product_code, "ProductIcon", path, ctypes.byref(size))
+    if result != 0 or not path.value:
+        return f"no icon registered, result {result}"
+    try:
+        return Path(os.path.expandvars(path.value)).read_bytes()
+    except OSError as error:
+        return str(error)
 
 
 def exe_output(path):
@@ -326,7 +326,7 @@ def check_installed(version, name=NAME):
     apps = installed_apps(name)
     check(f"one entry in Installed Apps: {name} {version}, {PUBLISHER}",
           [app[:2] for app in apps] == [(version, PUBLISHER)], str(apps))
-    icon = installed_icon(name)
+    icon = installed_icon(apps[0][2]) if apps else "not installed"
     check(f"Installed Apps has the icon of {version}", icon == icon_contents(version),
           icon if isinstance(icon, str) else "another icon")
 

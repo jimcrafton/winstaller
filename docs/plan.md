@@ -1,6 +1,6 @@
 # winstaller — design plan
 
-*Drafted 2026-12-21. Feature 38 in the cpp_codetools roadmap. `winstaller build` makes an MSI
+*Drafted 2026-12-21. Feature 40 in the cpp_codetools roadmap. `winstaller build` makes an MSI
 from a config. Progress is in `docs/ms-1.md`.*
 
 A small Windows command-line tool that turns a folder and a short JSON5 file into a correct MSI. It supports a fixed

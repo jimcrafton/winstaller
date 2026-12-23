@@ -1,6 +1,6 @@
 # winstaller — design plan
 
-*Drafted 2026-12-21. Feature 38 in the cpp_codetools roadmap. The repo skeleton exists (command line, version and GUID
+*Drafted 2026-12-21. Feature 40 in the cpp_codetools roadmap. The repo skeleton exists (command line, version and GUID
 rules, tests); it doesn't build an MSI yet.*
 
 A small Windows command-line tool that turns a folder and a short JSON5 file into a correct MSI. It supports a fixed

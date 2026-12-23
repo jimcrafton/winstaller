@@ -31,9 +31,9 @@ Details are in `plan.md`.
 6. **`build <config> [--set version=<v>] [--out <msi>]`.** Relative paths in the config start at the config's folder.
    Default output: `<name>-<version>.msi` in the current folder. **Done.**
 7. **Install tests** for the new pieces, then codetools. **`user` scope done 2026-12-22:** all of `tests/install/` passes on
-   Windows 11 (shared code in `harness.py`). Still open: `machine` scope in a VM, the icon, and codetools.
-   - Written 2026-12-22, **not run yet**: `--scope machine` for every test, the icon in Installed Apps, the downgrade block
-     with the installer's UI, and `test_second_user.py` (another administrator repairs and uninstalls).
+   Windows 11 (shared code in `harness.py`). The icon in Installed Apps
+   was added and passes too. Still open: `machine` scope in a VM, and codetools.
+   - Written 2026-12-22, **not run yet**: `--scope machine` for every test, and `test_second_user.py` (another administrator repairs and uninstalls).
      `sandbox.py --start` runs them all in Windows Sandbox; `run_machine_tests.py` does in any other VM.
    - Expected to fail: `test_upgrades.py architecture` in `machine` scope. x86 installs into `Program Files (x86)` and x64
      into `Program Files`, but the PATH and install folder GUIDs don't differ, as with the new name before 2026-12-22.
@@ -69,7 +69,9 @@ Config keys: `id`, `name`, `version`, `publisher`, `source`, `exclude`, `scope`,
 **Downgrade block**
 - A second `Upgrade` row that only detects newer versions, and a `LaunchCondition` on its property. `LaunchConditions` runs
   after `FindRelatedProducts`. Microsoft's own recipe uses a type 19 custom action, which the plan rules out, so check that
-  the condition works in the UI and with `/qn`, and never blocks repair or uninstall **(verify)**.
+  the condition works in the UI and with `/qn`, and never blocks repair or uninstall. **Checked 2026-12-22** in `user`
+  scope (`test_install.py`): refused with the message both ways, by `LaunchConditions` in each sequence; repair and
+  uninstall work.
 
 ## cpp_codetools
 
