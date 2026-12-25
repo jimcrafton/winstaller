@@ -25,8 +25,12 @@ add_library(winstaller_core STATIC
     src/file_name.cpp
     src/guid.cpp
     src/msi_tables.cpp
+    src/package_contents.cpp
+    src/package_diff.cpp
     src/package_model.cpp
     src/product_version.cpp
+    src/report.cpp
+    src/starter_config.cpp
     src/text.cpp
     src/lex/json5_lexer.cpp
     src/lex/json5_parser.cpp
@@ -36,8 +40,12 @@ add_library(winstaller_core STATIC
     include/winstaller/file_name.h
     include/winstaller/guid.h
     include/winstaller/msi_tables.h
+    include/winstaller/package_contents.h
+    include/winstaller/package_diff.h
     include/winstaller/package_model.h
     include/winstaller/product_version.h
+    include/winstaller/report.h
+    include/winstaller/starter_config.h
     include/winstaller/text.h
     include/lex/json5_ast.h
     include/lex/json5_lexer.h
@@ -54,11 +62,21 @@ if(WIN32)
         src/cabinet.h
         src/database.cpp
         src/database.h
+        src/database_reader.cpp
+        src/database_reader.h
+        src/package_reader.cpp
+        src/package_reader.h
         src/package_writer.cpp
         src/package_writer.h
+        src/signing.cpp
+        src/signing.h
+        src/temporary_folder.cpp
+        src/temporary_folder.h
+        src/validation.cpp
+        src/validation.h
     )
     target_include_directories(winstaller_msi PUBLIC src)
-    target_link_libraries(winstaller_msi PUBLIC winstaller_core PRIVATE cabinet msi ole32)
+    target_link_libraries(winstaller_msi PUBLIC winstaller_core PRIVATE advapi32 cabinet crypt32 msi ole32)
     target_compile_definitions(winstaller_msi PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     winstaller_compile_options(winstaller_msi)
 endif()
@@ -66,6 +84,7 @@ endif()
 add_executable(winstaller src/main.cpp)
 target_link_libraries(winstaller PRIVATE winstaller_core)
 if(WIN32)
+    target_sources(winstaller PRIVATE src/commands.cpp src/commands.h)
     target_link_libraries(winstaller PRIVATE winstaller_msi)
 endif()
 target_compile_definitions(winstaller PRIVATE WINSTALLER_VERSION="${PROJECT_VERSION}")

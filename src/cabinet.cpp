@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <fci.h>
+#include <fdi.h>
 
 #include <fcntl.h>
 #include <io.h>
@@ -162,6 +163,64 @@ struct FciDeleter {
 };
 using FciContext = std::unique_ptr<void, FciDeleter>;
 
+// What the FDI callbacks work on; owned by extractFromCabinet for the length of one call.
+struct UnpackingState {
+    std::filesystem::path cabinet;
+    std::filesystem::path output;
+    std::string name;
+    bool found = false;
+};
+
+// FDI's open callback gets no pointer of ours, unlike FCI's.
+thread_local const UnpackingState* unpacking = nullptr;
+
+FNOPEN(openCabinet) {
+    (void)pszFile;
+    int file = -1;
+    return ::_wsopen_s(&file, unpacking->cabinet.c_str(), oflag | _O_BINARY, _SH_DENYNO, pmode) == 0 ? file : -1;
+}
+
+FNREAD(readUnpacking) {
+    return static_cast<UINT>(::_read(static_cast<int>(hf), pv, cb));
+}
+
+FNWRITE(writeUnpacking) {
+    return static_cast<UINT>(::_write(static_cast<int>(hf), pv, cb));
+}
+
+FNCLOSE(closeUnpacking) {
+    return ::_close(static_cast<int>(hf));
+}
+
+FNSEEK(seekUnpacking) {
+    return ::_lseek(static_cast<int>(hf), dist, seektype);
+}
+
+FNFDINOTIFY(unpackNext) {
+    UnpackingState& state = *static_cast<UnpackingState*>(pfdin->pv);
+    if (fdint == fdintCOPY_FILE) {
+        if (state.name != pfdin->psz1) {
+            return 0;   // skip it
+        }
+        int file = -1;
+        if (::_wsopen_s(&file, state.output.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY, _SH_DENYNO,
+                        _S_IREAD | _S_IWRITE) != 0) {
+            return -1;
+        }
+        state.found = true;
+        return file;
+    }
+    if (fdint == fdintCLOSE_FILE_INFO) {
+        return ::_close(static_cast<int>(pfdin->hf)) == 0;
+    }
+    return 0;
+}
+
+struct FdiDeleter {
+    void operator()(void* context) const { ::FDIDestroy(context); }
+};
+using FdiContext = std::unique_ptr<void, FdiDeleter>;
+
 [[noreturn]] void fail(const char* function, const ERF& error, const std::filesystem::path& file) {
     throw std::runtime_error(std::string(function) + " failed with FCI error " + std::to_string(error.erfOper) +
                              ", errno " + std::to_string(error.erfType) + ": " + file.u8string());
@@ -200,6 +259,27 @@ void writeCabinet(const std::filesystem::path& cabinet, const std::vector<Cabine
     if (!::FCIFlushCabinet(context.get(), FALSE, noNextCabinet, ignoreStatus)) {
         fail("FCIFlushCabinet", error, cabinet);
     }
+}
+
+bool extractFromCabinet(const std::filesystem::path& cabinet, const std::string& name,
+                        const std::filesystem::path& output) {
+    UnpackingState state{cabinet, output, name};
+    ERF error{};
+    const FdiContext context(::FDICreate(allocate, release, openCabinet, readUnpacking, writeUnpacking, closeUnpacking,
+                                         seekUnpacking, cpuUNKNOWN, &error));
+    if (!context) {
+        throw std::runtime_error("FDICreate failed with FDI error " + std::to_string(error.erfOper));
+    }
+    char cabinetName[] = "input.cab";
+    char folder[] = "";
+    unpacking = &state;
+    const BOOL copied = ::FDICopy(context.get(), cabinetName, folder, 0, unpackNext, nullptr, &state);
+    unpacking = nullptr;
+    if (!copied) {
+        throw std::runtime_error("FDICopy failed with FDI error " + std::to_string(error.erfOper) + ": " +
+                                 cabinet.u8string());
+    }
+    return state.found;
 }
 
 }  // namespace winstaller

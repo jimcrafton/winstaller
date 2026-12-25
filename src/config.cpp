@@ -21,7 +21,7 @@ using lex::json5::PrimitiveKind;
 using Names = std::vector<std::string>;
 
 const Names kKeys{"id", "name", "version", "publisher", "source", "exclude", "scope", "icon", "shortcuts",
-                  "fileTypes", "path", "registry"};
+                  "fileTypes", "path", "registry", "$schema"};
 const Names kPlannedKeys{"shell", "com", "services"};
 
 bool contains(const Names& names, const std::string& name) {
@@ -495,6 +495,10 @@ ConfigResult ConfigReader::read(const lex::json5::ParseResult& parsed, const std
         }
         const ASTNode& root = *parsed.root;
         if (const std::optional<Fields> values = fields(root, "the config", kKeys)) {
+            const auto schema = values->find("$schema");   // for editors
+            if (schema != values->end()) {
+                text(*schema->second, "\"$schema\"");
+            }
             readIdentity(root, *values, version);
             readScope(*values);
             readFiles(root, *values);

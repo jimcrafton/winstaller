@@ -1,7 +1,7 @@
 # winstaller — design plan
 
 *Drafted 2026-12-21. Feature 40 in the cpp_codetools roadmap. `winstaller build` makes an MSI
-from a config. Progress is in `docs/ms-1.md`.*
+from a config. Progress is in `docs/ms-1.md` and `docs/ms-2.md`.*
 
 A small Windows command-line tool that turns a folder and a short JSON5 file into a correct MSI. It supports a fixed
 subset of Windows Installer, chosen so the author never sees a GUID, a component rule or an install sequence.
@@ -64,7 +64,8 @@ test before code relies on them.
 - The CPU architecture is not configured. It is read from the programs the config names (`shortcuts`, `fileTypes`), which
   must agree. Other shipped files can be anything: a bundled Python holds launchers for several CPUs. If the config names
   no program, all shipped executables must agree.
-- Unknown keys are errors, with a suggestion. A published JSON Schema drives editors and GUIs.
+- Unknown keys are errors, with a suggestion. A published JSON Schema (`schema/`) drives editors and GUIs; a config can
+  name it with `"$schema"`, which is ignored. A unit test compares its keys with the config reader's.
 - Parser: `lex` from cpp_codetools (`lexer_base`, `json5_lexer`, `json5_ast`, `json5_parser`), copied in at MS-1. It uses
   only the standard library and reports line and column.
 
@@ -72,7 +73,7 @@ test before code relies on them.
 
 | Command | Does |
 |---|---|
-| `init` | Writes a starter config |
+| `init [app.json5]` | Writes a starter config. It has no example `id`, so that none reaches a release |
 | `build app.json5 [--set version=1.2.1] [--out x.msi] [--sign-command "..."]` | Builds the MSI |
 | `validate app.msi` | Runs the Windows SDK's standard checks (ICE) |
 | `inspect app.msi` | Lists the contents as text or JSON |
@@ -156,7 +157,13 @@ ICE accept it. The summary information stays at 1252: with UTF-8, Windows Instal
   repair, and `amus` copies every file anyway. For any other file, ICE60 is a bug to fix. (codetools ships 288 fonts.)
 - Installing an older version over a newer one is blocked by a launch condition, with a clear message.
 - **Scope change:** a per-user install and a per-machine install don't see each other, so switching `scope` between
-  releases leaves both installed. **(verify)** `diff` reports it.
+  releases leaves both installed. Checked 2026-12-25 with `test_upgrades.py scope` in Windows Sandbox, from `user` to
+  `machine`: both stay, each with its own entry in Installed Apps. `diff` reports it.
+- **Known limit:** if PATH ended in `;` before the install, that `;` can be gone after the uninstall. The entries stay the
+  same. Only Windows Installer's own PATH step touches it (seen in the log of the same test); the install tests ignore it.
+- `diff` compares every file, folder, shortcut and setting by its real place: one that both versions have must keep its
+  component GUID, or the upgrade deletes it, and one that only the old version has must not share a GUID with the new
+  one, or it stays behind. It only takes packages made by winstaller.
 
 **Scope**
 - `user`: installs under the user's local programs folder, no elevation. `machine`: Program Files, elevated.
@@ -239,7 +246,8 @@ In the tool:
 - It is a command-line option, not a config key, so the project file holds no signing details. The tool never handles a
   key or password.
 - Always timestamp; warn if the signature has no timestamp, since it would stop being valid when the certificate expires.
-- Set the signature's description to the app name, so the elevation prompt shows it. **(verify)**
+- Set the signature's description to the app name, so the elevation prompt shows it. Confirmed by the user
+  2026-12-25; not tested here, and Microsoft's SignTool page doesn't say.
 - Without `--sign-command`, `build` succeeds and prints one note that the MSI is unsigned.
 
 Sources: [code signing options](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options),
@@ -253,7 +261,7 @@ Sources: [code signing options](https://learn.microsoft.com/en-us/windows/apps/p
 |---|---|---|
 | MS-0 | One exe, one shortcut, per-user, hard-coded model (`docs/ms-0.md` in the repo) | Install 1.0, upgrade to 1.1, uninstall; nothing left behind |
 | MS-1 | JSON5 config, folder trees, both scopes, file types, PATH, registry, downgrade block | cpp_codetools itself installs from a config |
-| MS-2 | `--json`, `validate`, `inspect`, `diff`, `--sign-command`, JSON Schema | ICE clean except the listed warnings; a changed scope is caught |
+| MS-2 | `init`, `--json`, `validate`, `inspect`, `diff`, `--sign-command`, JSON Schema | ICE clean except the listed warnings; a changed scope is caught |
 | MS-3 | COM, shell handlers, services | A thumbnail handler and a service survive an upgrade |
 | MS-4 | cpp_codetools integration: Build Installer output choice, settings page | Built from the IDE, errors in Problems |
 | Later | newui `setup.exe` front end, the two hooks, Windows 11 context menu package | On demand |

@@ -16,15 +16,19 @@ add_executable(winstaller_tests
     test_config.cpp
     test_file_name.cpp
     test_guid.cpp
+    test_package_diff.cpp
     test_package_model.cpp
     test_product_version.cpp
+    test_report.cpp
+    test_schema.cpp
     test_text.cpp
 )
 target_link_libraries(winstaller_tests PRIVATE winstaller_core GTest::gtest_main)
 if(WIN32)
-    target_sources(winstaller_tests PRIVATE test_package_writer.cpp)
+    target_sources(winstaller_tests PRIVATE test_package_reader.cpp test_package_writer.cpp test_signing.cpp test_validation.cpp)
     target_link_libraries(winstaller_tests PRIVATE winstaller_msi msi cabinet)
 endif()
+target_compile_definitions(winstaller_tests PRIVATE WINSTALLER_SCHEMA="${PROJECT_SOURCE_DIR}/schema/winstaller.schema.json")
 winstaller_compile_options(winstaller_tests)
 if(MINGW)
     target_link_options(winstaller_tests PRIVATE -static)

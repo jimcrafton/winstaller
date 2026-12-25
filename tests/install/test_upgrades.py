@@ -2,13 +2,15 @@
 
 CHANGES THIS MACHINE while it runs; see harness.py. One case per run, so that a failure in one can't affect the other:
 
-    python tests/install/test_upgrades.py architecture|name|rebuild|lower-file-version [--build-dir out/ninja/ninja-debug]
+    python tests/install/test_upgrades.py architecture|name|rebuild|lower-file-version|scope [--build-dir out/ninja/ninja-debug]
+
+The scope case needs --scope machine.
 """
 
 import struct
 import sys
 
-from harness import (EXE_NAME, EXE_PATH, NAME, PROGRAMS, START_MENU, X86_PROGRAMS, app_exe, build, check, check_installed, exe_output,
+from harness import (EXE_NAME, EXE_PATH, MACHINE, NAME, PROGRAMS, START_MENU, USER_PROGRAMS, X86_PROGRAMS, app_exe, build, check, check_installed, exe_output,
                       installed_apps, related_products, run_test, stored_path)
 
 NEW_NAME = NAME + " Renamed"
@@ -104,17 +106,40 @@ def lower_file_version_steps(session, old_msi, new_msi):
     check("Installed Apps shows 1.1.0", [app[0] for app in installed_apps()] == ["1.1.0"], str(installed_apps()))
 
 
+def scope_packages(build_dir, folder):
+    return (build(build_dir, folder, "1.0.0", label="-user", scope="user"),
+            build(build_dir, folder, "1.1.0", label="-machine", scope="machine"))
+
+
+def scope_steps(session, old_msi, new_msi):
+    """`winstaller diff` says that both stay installed. If this fails, its message is wrong."""
+    print("Install 1.0.0 for the user")
+    check("installs", session.msiexec("install-user", "/i", old_msi) == 0)
+    user_exe = USER_PROGRAMS / NAME / EXE_PATH
+    check("it is in the user's folder", exe_output(user_exe) == "1.0.0", exe_output(user_exe))
+
+    print("Install 1.1.0 for everyone")
+    check("installs", session.msiexec("install-machine", "/i", new_msi) == 0)
+    machine_exe = PROGRAMS / NAME / EXE_PATH
+    check("it is in Program Files", exe_output(machine_exe) == "1.1.0", exe_output(machine_exe))
+    check("the user's version is still there", exe_output(user_exe) == "1.0.0", exe_output(user_exe))
+    check("Installed Apps shows both", [app[0] for app in installed_apps()] == ["1.0.0", "1.1.0"], str(installed_apps()))
+
+
 CASES = {
     "architecture": (architecture_steps, architecture_packages),
     "name": (name_steps, name_packages),
     "rebuild": (rebuild_steps, rebuild_packages),
     "lower-file-version": (lower_file_version_steps, lower_file_version_packages),
+    "scope": (scope_steps, scope_packages),
 }
 
 if __name__ == "__main__":
     case = sys.argv.pop(1) if len(sys.argv) > 1 else ""
     if case not in CASES:
         sys.exit(__doc__)
+    if case == "scope" and not MACHINE:
+        sys.exit("The scope case also installs for everyone: it needs --scope machine, in a virtual machine.")
     if (PROGRAMS / NEW_NAME).exists() or installed_apps(NEW_NAME) or (START_MENU / (NEW_NAME + ".lnk")).exists():
         sys.exit(f"{NEW_NAME} is already on this machine, whole or in part. Nothing was changed.")
     sys.exit(run_test(f"Changed {case} test.", *CASES[case]))

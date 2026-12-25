@@ -16,4 +16,9 @@ struct CabinetFile {
 void writeCabinet(const std::filesystem::path& cabinet, const std::vector<CabinetFile>& files,
                   const std::filesystem::path& workFolder);
 
+// Unpacks the one file called `name` to `output`. Returns false if the cabinet doesn't have it. Throws
+// std::runtime_error if the cabinet can't be read.
+bool extractFromCabinet(const std::filesystem::path& cabinet, const std::string& name,
+                        const std::filesystem::path& output);
+
 }  // namespace winstaller

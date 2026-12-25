@@ -1,188 +1,135 @@
-#include <cstddef>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
-
-#include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <optional>
-#include <system_error>
-
-#include "package_writer.h"
-#include "winstaller/text.h"
-#include "winstaller/config.h"
-#include "winstaller/package_model.h"
-#include "winstaller/product_version.h"
 #endif
+
+#include "commands.h"
+#include "winstaller/report.h"
+#include "winstaller/starter_config.h"
+#include "winstaller/text.h"
 
 namespace {
 
-enum ExitCode {
-    kSuccess = 0,
-    kInputError = 1,      // something the user can fix: arguments, config, files
-    kInternalError = 2,
-};
+using winstaller::Reporter;
 
 void printUsage(std::ostream& out) {
     out << "winstaller " WINSTALLER_VERSION " - builds an MSI from a folder and a short JSON5 file\n"
            "\n"
            "Usage: winstaller <command> [options]\n"
            "\n"
-           "Commands (only 'build' works yet, see docs/plan.md):\n"
-           "  init                       write a starter config\n"
-           "  build <config.json5> [--set version=<v>] [--out <msi>]\n"
-           "                             build the MSI\n"
+           "Commands:\n"
+           "  init [<config.json5>]      write a starter config (default: installer.json5)\n"
+           "  build <config.json5>       build the MSI\n"
+           "      --set version=<v>      use this version instead of the config's\n"
+           "      --out <msi>            default: <name>-<version>.msi in the current folder\n"
+           "      --sign-command <cmd>   sign the programs and the MSI; {file} is the file, {name} the app's name\n"
            "  validate <file.msi>        run the Windows SDK's standard checks\n"
+           "      --checks <darice.cub>  the file with the checks, if it isn't found by itself\n"
            "  inspect <file.msi>         list the contents\n"
            "  diff <old.msi> <new.msi>   find upgrade problems between two releases\n"
            "\n"
            "Options:\n"
+           "  --json                     print one JSON object per line, for other programs\n"
            "  --help                     show this text\n"
-           "  --version                  show the version\n";
+           "  --version                  show the version\n"
+           "\n"
+           "Exit codes: 0 success, 1 a problem in the input, 2 an internal failure.\n";
 }
 
-bool isPlannedCommand(const std::string& name) {
-    return name == "init" || name == "build" || name == "validate" || name == "inspect" || name == "diff";
-}
-
-#ifdef _WIN32
-namespace fs = std::filesystem;
-
-int inputError(const std::string& message) {
-    std::cerr << "winstaller: " << message << "\n";
-    return kInputError;
-}
-
-int reportErrors(const std::vector<winstaller::ConfigError>& errors) {
-    for (const winstaller::ConfigError& error : errors) {
-        std::cerr << error.toString() << "\n";
+int runInit(const std::vector<std::string>& arguments, Reporter& reporter) {
+    if (arguments.size() > 1 || (arguments.size() == 1 && arguments.front().compare(0, 1, "-") == 0)) {
+        return winstaller::usageError(reporter, "cannot use '" + arguments.back() + "'", winstaller::kInitUsage);
     }
-    return kInputError;
-}
-
-// `build <config> [--set version=<v>] [--out <msi>]`
-int build(const std::vector<std::string>& arguments) {
-    static const std::string kUsage = "usage: winstaller build <config.json5> [--set version=<v>] [--out <msi>]";
-    static const std::string kVersionPrefix = "version=";
-    std::string configFile;
-    std::optional<winstaller::ProductVersion> version;
-    std::string out;
-    for (std::size_t i = 1; i < arguments.size(); ++i) {
-        const std::string& argument = arguments[i];
-        if (argument == "--set" || argument == "--out") {
-            ++i;
-            if (i == arguments.size()) {
-                return inputError("'" + argument + "' needs a value; " + kUsage);
-            }
-            const std::string& value = arguments[i];
-            if (argument == "--out") {
-                out = value;
-            } else if (value.compare(0, kVersionPrefix.size(), kVersionPrefix) == 0) {
-                const winstaller::ProductVersionResult parsed =
-                    winstaller::parseProductVersion(value.substr(kVersionPrefix.size()));
-                if (!parsed.ok()) {
-                    return inputError(parsed.error);
-                }
-                version = parsed.version;
-            } else {
-                return inputError("only the version can be set, not '" + value + "'; " + kUsage);
-            }
-        } else if (configFile.empty() && argument.compare(0, 1, "-") != 0) {
-            configFile = argument;
-        } else {
-            return inputError("cannot use '" + argument + "'; " + kUsage);
-        }
-    }
-    if (configFile.empty()) {
-        return inputError(kUsage);
-    }
-
-    const fs::path configPath = fs::absolute(fs::u8path(configFile));
-    std::ifstream in(configPath, std::ios::binary);
-    if (!in) {
-        return inputError("cannot open \"" + configFile + "\"; check the path");
-    }
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    const winstaller::ConfigResult parsed = winstaller::parseConfig(text, configFile, version);
-    if (!parsed.ok()) {
-        return reportErrors(parsed.errors);
-    }
-    const winstaller::Config& config = parsed.config;
-
-    // Paths in the config start at its own folder.
-    std::vector<winstaller::ConfigError> missing;
+    const std::string name = arguments.empty() ? "installer.json5" : arguments.front();
+    const std::filesystem::path file = std::filesystem::absolute(std::filesystem::u8path(name));
     std::error_code ignored;
-    const fs::path source = configPath.parent_path() / fs::u8path(config.source.value);
-    if (!fs::is_directory(source, ignored)) {
-        missing.push_back({configFile, config.source.at, "the folder \"" + source.u8string() + "\" doesn't exist"});
+    if (std::filesystem::exists(file, ignored)) {
+        reporter.error("file", "\"" + name + "\" already exists and was not changed; give another name");
+        return winstaller::kInputError;
     }
-    std::optional<fs::path> icon;
-    if (config.icon) {
-        icon = configPath.parent_path() / fs::u8path(config.icon->value);
-        if (!fs::is_regular_file(*icon, ignored)) {
-            missing.push_back({configFile, config.icon->at, "the file \"" + icon->u8string() + "\" doesn't exist"});
-        }
+    std::ofstream out(file, std::ios::binary);
+    out << winstaller::kStarterConfig;
+    out.close();
+    if (!out) {
+        reporter.error("file", "cannot write \"" + name + "\"; check that the folder exists and can be written to");
+        return winstaller::kInputError;
     }
-    if (!missing.empty()) {
-        return reportErrors(missing);
-    }
-    const fs::path msi =
-        fs::absolute(fs::u8path(out.empty() ? config.name.value + "-" + config.version.toString() + ".msi" : out));
-    if (!fs::is_directory(msi.parent_path(), ignored)) {
-        return inputError("the output folder \"" + msi.parent_path().u8string() + "\" doesn't exist");
-    }
-
-    const winstaller::PackageModelResult package =
-        winstaller::makePackageModel(config, configFile, winstaller::listSourceFiles(source), icon);
-    if (!package.ok()) {
-        return reportErrors(package.errors);
-    }
-    winstaller::PackageWriter(package.model).write(msi);
-    std::cout << msi.u8string() << "\n";
-    return kSuccess;
+    reporter.setOutput(file.u8string());
+    reporter.print(file.u8string() + "\nFill in \"id\", \"publisher\" and \"source\", then run: winstaller build " + name);
+    return winstaller::kSuccess;
 }
+
+int runCommand(const std::string& command, const std::vector<std::string>& arguments, Reporter& reporter) {
+    if (command == "init") {
+        return runInit(arguments, reporter);
+    }
+#ifdef _WIN32
+    if (command == "build") {
+        return winstaller::runBuild(arguments, reporter);
+    }
+    if (command == "validate") {
+        return winstaller::runValidate(arguments, reporter);
+    }
+    if (command == "inspect") {
+        return winstaller::runInspect(arguments, reporter);
+    }
+    if (command == "diff") {
+        return winstaller::runDiff(arguments, reporter);
+    }
 #endif
+    reporter.error("usage", "unknown command '" + command + "' (try --help)");
+    return winstaller::kInputError;
+}
 
 // Arguments are UTF-8, without the program name.
-int run(const std::vector<std::string>& arguments) {
+int run(std::vector<std::string> arguments) {
+    // "--json" can be anywhere, except as the value of an option.
+    bool json = false;
+    for (auto argument = arguments.begin(); argument != arguments.end(); ++argument) {
+        if (*argument == "--json") {
+            json = true;
+            arguments.erase(argument);
+            break;
+        }
+        if (*argument == "--sign-command" && argument + 1 != arguments.end()) {
+            ++argument;
+        }
+    }
+    Reporter reporter(json, std::cout, std::cerr);
     if (arguments.empty()) {
-        printUsage(std::cerr);
-        return kInputError;
+        if (json) {
+            reporter.error("usage", "a command is missing (try --help)");
+        } else {
+            printUsage(std::cerr);
+        }
+        reporter.finish("", winstaller::kInputError);
+        return winstaller::kInputError;
     }
-    const std::string& first = arguments.front();
-    if (first == "--help" || first == "-h") {
+    const std::string command = arguments.front();
+    if (command == "--help" || command == "-h") {
         printUsage(std::cout);
-        return kSuccess;
+        return winstaller::kSuccess;
     }
-    if (first == "--version") {
+    if (command == "--version") {
         std::cout << "winstaller " WINSTALLER_VERSION "\n";
-        return kSuccess;
+        return winstaller::kSuccess;
     }
-#ifdef _WIN32
-    if (first == "build") {
-        return build(arguments);
-    }
-#endif
-    if (isPlannedCommand(first)) {
-        std::cerr << "winstaller: '" << first << "' is not implemented yet\n";
-        return kInternalError;
-    }
-    std::cerr << "winstaller: unknown command '" << first << "' (try --help)\n";
-    return kInputError;
-}
-
-int runGuarded(const std::vector<std::string>& arguments) {
+    arguments.erase(arguments.begin());
+    int exitCode = winstaller::kInternalError;
     try {
-        return run(arguments);
+        exitCode = runCommand(command, arguments, reporter);
     } catch (const std::exception& error) {
-        std::cerr << "winstaller: internal error: " << error.what() << "\n";
-        return kInternalError;
+        reporter.error("internal", std::string("internal error: ") + error.what());
     }
+    reporter.finish(command, exitCode);
+    return exitCode;
 }
 
 }  // namespace
@@ -194,10 +141,10 @@ int wmain(int argc, wchar_t** argv) {
     for (int i = 1; i < argc; ++i) {
         arguments.push_back(winstaller::toUtf8(argv[i]));
     }
-    return runGuarded(arguments);
+    return run(arguments);
 }
 #else
 int main(int argc, char** argv) {
-    return runGuarded(std::vector<std::string>(argv + 1, argv + argc));
+    return run(std::vector<std::string>(argv + 1, argv + argc));
 }
 #endif

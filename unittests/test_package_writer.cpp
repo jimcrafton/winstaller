@@ -1,8 +1,6 @@
 // Builds real MSI files in the temp folder and reads them back. Nothing is installed.
 
-#include <gtest/gtest.h>
-
-#include <windows.h>
+#include "msi_test.h"
 
 #include <fcntl.h>
 #include <fdi.h>
@@ -24,7 +22,6 @@
 #include "database.h"
 #include "package_writer.h"
 #include "winstaller/text.h"
-#include "winstaller/config.h"
 #include "winstaller/package_model.h"
 
 namespace fs = std::filesystem;
@@ -32,51 +29,12 @@ using winstaller::MsiHandle;
 
 namespace {
 
-fs::path thisExecutable() {
-    std::wstring path(32768, L'\0');
-    path.resize(::GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
-    return path;
-}
-
 std::string contentsOf(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-class PackageWriterTest : public ::testing::Test {
-protected:
-    void SetUp() override {
-        const std::string test = ::testing::UnitTest::GetInstance()->current_test_info()->name();
-        // Not ASCII, to catch a path that goes through the ANSI code page.
-        folder_ = fs::temp_directory_path() / fs::u8path(u8"winstaller-tests-\u017C-" + test + "-" +
-                                                         std::to_string(::GetCurrentProcessId()));
-        fs::create_directory(folder_);
-    }
-    void TearDown() override {
-        std::error_code ignored;
-        fs::remove_all(folder_, ignored);
-    }
-
-    static winstaller::PackageModel model(const std::string& version, const std::string& more = "") {
-        const winstaller::ConfigResult config = winstaller::parseConfig(
-            R"({ id: "com.example.hello", name: "Hello World", publisher: "Example", source: "s", version: ")" +
-                version + R"(", shortcuts: [{ name: "Hello", target: "bin/hello.exe" }], )" + more + "}", "a.json5");
-        EXPECT_TRUE(config.ok());
-        const winstaller::PackageModelResult package = winstaller::makePackageModel(
-            config.config, "a.json5", {{"bin/hello.exe", thisExecutable(), fs::file_size(thisExecutable())}});
-        EXPECT_TRUE(package.ok());
-        return package.model;
-    }
-
-    fs::path build(const std::string& name, const std::string& version, const std::string& more = "") {
-        const fs::path msi = folder_ / name;
-        const winstaller::PackageModel package = model(version, more);
-        winstaller::PackageWriter(package).write(msi);
-        return msi;
-    }
-
-    fs::path folder_;
-};
+class PackageWriterTest : public msi_test::MsiTest {};
 
 MsiHandle openReadOnly(const fs::path& msi) {
     MsiHandle database;

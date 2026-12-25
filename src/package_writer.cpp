@@ -1,7 +1,5 @@
 #include "package_writer.h"
 
-#include <objbase.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -10,6 +8,7 @@
 
 #include "cabinet.h"
 #include "database.h"
+#include "temporary_folder.h"
 #include "winstaller/file_name.h"
 #include "winstaller/msi_tables.h"
 
@@ -38,46 +37,6 @@ constexpr int kSourceCompressed = 2;
 constexpr int kSourceNoElevation = 8;
 constexpr int kRootFollowsScope = -1;
 constexpr int kRootCurrentUser = 1;
-
-// For product and package codes, which must differ in every build.
-Guid randomGuid() {
-    GUID id{};
-    const HRESULT result = ::CoCreateGuid(&id);
-    if (FAILED(result)) {
-        throw std::runtime_error("CoCreateGuid failed with code " + std::to_string(result));
-    }
-    Guid out;
-    for (std::size_t i = 0; i < 4; ++i) {
-        out.bytes[i] = static_cast<std::uint8_t>(id.Data1 >> (24 - 8 * i));
-    }
-    for (std::size_t i = 0; i < 2; ++i) {
-        out.bytes[4 + i] = static_cast<std::uint8_t>(id.Data2 >> (8 - 8 * i));
-        out.bytes[6 + i] = static_cast<std::uint8_t>(id.Data3 >> (8 - 8 * i));
-    }
-    for (std::size_t i = 0; i < 8; ++i) {
-        out.bytes[8 + i] = id.Data4[i];
-    }
-    return out;
-}
-
-// A new folder in the user's temp folder, deleted with everything in it.
-class TemporaryFolder {
-public:
-    TemporaryFolder() : path_(fs::temp_directory_path() / ("winstaller-" + randomGuid().toString())) {
-        fs::create_directory(path_);
-    }
-    ~TemporaryFolder() {
-        std::error_code ignored;
-        fs::remove_all(path_, ignored);
-    }
-    TemporaryFolder(const TemporaryFolder&) = delete;
-    TemporaryFolder& operator=(const TemporaryFolder&) = delete;
-
-    const fs::path& path() const { return path_; }
-
-private:
-    fs::path path_;
-};
 
 struct FileVersion {
     std::string version;    // empty for a file without a version resource

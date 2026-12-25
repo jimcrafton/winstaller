@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 # the tests after it.
 TESTS = [["test_install.py"], ["test_failed_upgrade.py"], ["test_upgrades.py", "rebuild"],
          ["test_upgrades.py", "lower-file-version"], ["test_upgrades.py", "name"], ["test_upgrades.py", "architecture"],
+         ["test_upgrades.py", "scope"],
          ["test_second_user.py"]]
 
 

@@ -48,6 +48,7 @@ PARSER.add_argument("--in-vm", action="store_true", help="confirms that this is 
 MACHINE = PARSER.parse_known_args()[0].scope == "machine"
 
 USER_START_MENU = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
+USER_PROGRAMS = Path(os.environ["LOCALAPPDATA"]) / "Programs"
 if MACHINE:
     PROGRAMS = Path(os.environ["ProgramW6432"])
     X86_PROGRAMS = Path(os.environ["ProgramFiles(x86)"])
@@ -55,7 +56,7 @@ if MACHINE:
     SCOPE_ROOT = winreg.HKEY_LOCAL_MACHINE
     ENVIRONMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 else:
-    PROGRAMS = X86_PROGRAMS = Path(os.environ["LOCALAPPDATA"]) / "Programs"
+    PROGRAMS = X86_PROGRAMS = USER_PROGRAMS
     START_MENU = USER_START_MENU
     SCOPE_ROOT = winreg.HKEY_CURRENT_USER
     ENVIRONMENT_KEY = "Environment"
@@ -78,6 +79,14 @@ def check(description, passed, details=""):
 
 
 # --- What is on the machine ---------------------------------------------------------------------------------------
+
+
+def comparable_path(stored):
+    """A stored PATH without one ";" at its very end: Windows Installer drops that, a known limit (docs/plan.md)."""
+    if stored is None:
+        return None
+    text, kind = stored
+    return (text[:-1] if text.endswith(";") else text), kind
 
 
 def open_key(root, path):
@@ -111,10 +120,10 @@ def folder_entries(folder, pattern="*"):
         return set()
 
 
-def stored_path():
-    """The scope's PATH, the user's or the machine's, exactly as stored: (text, registry type), or None."""
+def stored_path(root=SCOPE_ROOT, environment=ENVIRONMENT_KEY):
+    """A PATH, by default the scope's, exactly as stored: (text, registry type), or None."""
     try:
-        with open_key(SCOPE_ROOT, ENVIRONMENT_KEY) as key:
+        with open_key(root, environment) as key:
             return winreg.QueryValueEx(key, "Path")
     except FileNotFoundError:
         return None
@@ -131,7 +140,7 @@ def snapshot():
     found |= folder_entries(ICON_CACHE)
     found |= folder_entries(MSI_CACHE)
     hkcu, hklm = winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE
-    found.add(f"PATH {stored_path()}")
+    found.add(f"PATH {comparable_path(stored_path())}")
     for path in ["Software", SETTINGS_KEY, r"Software\Classes", "Software\\Classes\\" + EXTENSION,
                  "Software\\Classes\\" + PROGRAM_ID, r"Software\winstaller", r"Software\winstaller" + "\\" + PRODUCT_ID, UNINSTALL_KEY,
                  INSTALLER_KEY, *(INSTALLER_KEY + "\\" + name for name in
@@ -143,6 +152,9 @@ def snapshot():
             x86 = path.replace("Software", r"Software\WOW6432Node", 1)
             found |= {f"HKLM\\{x86}\\{name}" for name in subkeys(hklm, x86)}
     if MACHINE:
+        # test_upgrades.py scope also installs for the user.
+        found.add(f"user's PATH {comparable_path(stored_path(hkcu, 'Environment'))}")
+        found |= folder_entries(USER_PROGRAMS, NAME + "*")
         for kind in ("Products", "Features", "UpgradeCodes"):
             path = r"Software\Classes\Installer" + "\\" + kind
             found |= {f"HKLM\\{path}\\{name}" for name in subkeys(hklm, path)}
@@ -287,7 +299,7 @@ def icon_contents(version):
     return struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, len(bitmap), 22) + bitmap
 
 
-def build(build_dir, folder, version, name=NAME, exe=None, label=""):
+def build(build_dir, folder, version, name=NAME, exe=None, label="", scope="machine" if MACHINE else "user"):
     """`label` goes into the MSI's file name, to keep packages apart."""
     stage = folder / "stage" / (version + label)
     if stage.exists():
@@ -303,7 +315,7 @@ def build(build_dir, folder, version, name=NAME, exe=None, label=""):
     config = folder / f"{version}{label}.json5"
     config.write_text(json.dumps({
         "id": PRODUCT_ID, "name": name, "version": version, "publisher": PUBLISHER,
-        "scope": "machine" if MACHINE else "user", "icon": f"{version}.ico",
+        "scope": scope, "icon": f"{version}.ico",
         "source": f"stage/{version}{label}", "exclude": ["**/*.pdb"],
         "shortcuts": [{"name": name, "target": program}],
         "fileTypes": [{"ext": EXTENSION, "name": "winstaller {Test} [Document]", "open": program}],

@@ -70,89 +70,6 @@ const char* architectureName(Architecture architecture) {
     throw std::runtime_error("architectureName: unknown architecture");
 }
 
-// Whether x86 and 64-bit programs see the same key under HKEY_LOCAL_MACHINE. `key` has '/' between its names.
-// From "Registry Keys Affected by WOW64" (Windows 7 and later), read 2026-12-24:
-// https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys
-// FROZEN: the answer goes into component GUIDs. A shared key taken for a separate one is the worse mistake: an
-// upgrade from x86 would delete the new version's value.
-bool isSharedMachineKey(const std::string& key) {
-    struct Rule {
-        std::string_view key;
-        bool shared;
-    };
-    // The longest match decides, and covers the keys below it.
-    static constexpr Rule kRules[] = {
-        {"software", false},
-        {"software/wow6432node", true},   // named outright, it is the same key for both
-        {"software/classes", true},
-        {"software/classes/clsid", false},
-        {"software/classes/directshow", false},
-        {"software/classes/interface", false},
-        {"software/classes/media type", false},
-        {"software/classes/mediafoundation", false},
-        {"software/clients", true},
-        {"software/microsoft/com3", true},
-        {"software/microsoft/cryptography/calais/current", true},
-        {"software/microsoft/cryptography/calais/readers", true},
-        {"software/microsoft/cryptography/services", true},
-        {"software/microsoft/ctf/systemshared", true},
-        {"software/microsoft/ctf/tip", true},
-        {"software/microsoft/dfs", true},
-        {"software/microsoft/driver signing", true},
-        {"software/microsoft/enterprisecertificates", true},
-        {"software/microsoft/eventsystem", true},
-        {"software/microsoft/msmq", true},
-        {"software/microsoft/non-driver signing", true},
-        {"software/microsoft/notepad/defaultfonts", true},
-        {"software/microsoft/ole", true},
-        {"software/microsoft/ras", true},
-        {"software/microsoft/rpc", true},
-        {"software/microsoft/shared tools/msinfo", true},
-        {"software/microsoft/systemcertificates", true},
-        {"software/microsoft/termservlicensing", true},
-        {"software/microsoft/transactionserver", true},
-        {"software/microsoft/windows/currentversion/app paths", true},
-        {"software/microsoft/windows/currentversion/control panel/cursors/schemes", true},
-        {"software/microsoft/windows/currentversion/explorer/autoplayhandlers", true},
-        {"software/microsoft/windows/currentversion/explorer/driveicons", true},
-        {"software/microsoft/windows/currentversion/explorer/kindmap", true},
-        {"software/microsoft/windows/currentversion/group policy", true},
-        {"software/microsoft/windows/currentversion/policies", true},
-        {"software/microsoft/windows/currentversion/previewhandlers", true},
-        {"software/microsoft/windows/currentversion/setup", true},
-        {"software/microsoft/windows/currentversion/telephony/locations", true},
-        {"software/microsoft/windows nt/currentversion/console", true},
-        {"software/microsoft/windows nt/currentversion/fontdpi", true},
-        {"software/microsoft/windows nt/currentversion/fontlink", true},
-        {"software/microsoft/windows nt/currentversion/fontmapper", true},
-        {"software/microsoft/windows nt/currentversion/fonts", true},
-        {"software/microsoft/windows nt/currentversion/fontsubstitutes", true},
-        {"software/microsoft/windows nt/currentversion/gre_initialize", true},
-        {"software/microsoft/windows nt/currentversion/image file execution options", true},
-        {"software/microsoft/windows nt/currentversion/language pack", true},
-        {"software/microsoft/windows nt/currentversion/networkcards", true},
-        {"software/microsoft/windows nt/currentversion/perflib", true},
-        {"software/microsoft/windows nt/currentversion/ports", true},
-        {"software/microsoft/windows nt/currentversion/print", true},
-        {"software/microsoft/windows nt/currentversion/profilelist", true},
-        {"software/microsoft/windows nt/currentversion/time zones", true},
-        {"software/policies", true},
-        {"software/registeredapplications", true},
-    };
-    const std::string path = lowerCase(key);
-    bool shared = true;   // outside Software
-    std::size_t longest = 0;
-    for (const Rule& rule : kRules) {
-        const bool matches = path.compare(0, rule.key.size(), rule.key) == 0 &&
-                             (path.size() == rule.key.size() || path[rule.key.size()] == '/');
-        if (matches && rule.key.size() > longest) {
-            longest = rule.key.size();
-            shared = rule.shared;
-        }
-    }
-    return shared;
-}
-
 // Builds one PackageModel from a checked Config; owned by makePackageModel for one call.
 class ModelBuilder {
 public:
@@ -560,6 +477,84 @@ std::vector<SourceFile> listSourceFiles(const fs::path& folder) {
 
 bool matchesPattern(std::string_view pattern, std::string_view path) {
     return matches(pattern, path);
+}
+
+bool isSharedMachineKey(const std::string& key) {
+    struct Rule {
+        std::string_view key;
+        bool shared;
+    };
+    // The longest match decides, and covers the keys below it.
+    static constexpr Rule kRules[] = {
+        {"software", false},
+        {"software/wow6432node", true},   // named outright, it is the same key for both
+        {"software/classes", true},
+        {"software/classes/clsid", false},
+        {"software/classes/directshow", false},
+        {"software/classes/interface", false},
+        {"software/classes/media type", false},
+        {"software/classes/mediafoundation", false},
+        {"software/clients", true},
+        {"software/microsoft/com3", true},
+        {"software/microsoft/cryptography/calais/current", true},
+        {"software/microsoft/cryptography/calais/readers", true},
+        {"software/microsoft/cryptography/services", true},
+        {"software/microsoft/ctf/systemshared", true},
+        {"software/microsoft/ctf/tip", true},
+        {"software/microsoft/dfs", true},
+        {"software/microsoft/driver signing", true},
+        {"software/microsoft/enterprisecertificates", true},
+        {"software/microsoft/eventsystem", true},
+        {"software/microsoft/msmq", true},
+        {"software/microsoft/non-driver signing", true},
+        {"software/microsoft/notepad/defaultfonts", true},
+        {"software/microsoft/ole", true},
+        {"software/microsoft/ras", true},
+        {"software/microsoft/rpc", true},
+        {"software/microsoft/shared tools/msinfo", true},
+        {"software/microsoft/systemcertificates", true},
+        {"software/microsoft/termservlicensing", true},
+        {"software/microsoft/transactionserver", true},
+        {"software/microsoft/windows/currentversion/app paths", true},
+        {"software/microsoft/windows/currentversion/control panel/cursors/schemes", true},
+        {"software/microsoft/windows/currentversion/explorer/autoplayhandlers", true},
+        {"software/microsoft/windows/currentversion/explorer/driveicons", true},
+        {"software/microsoft/windows/currentversion/explorer/kindmap", true},
+        {"software/microsoft/windows/currentversion/group policy", true},
+        {"software/microsoft/windows/currentversion/policies", true},
+        {"software/microsoft/windows/currentversion/previewhandlers", true},
+        {"software/microsoft/windows/currentversion/setup", true},
+        {"software/microsoft/windows/currentversion/telephony/locations", true},
+        {"software/microsoft/windows nt/currentversion/console", true},
+        {"software/microsoft/windows nt/currentversion/fontdpi", true},
+        {"software/microsoft/windows nt/currentversion/fontlink", true},
+        {"software/microsoft/windows nt/currentversion/fontmapper", true},
+        {"software/microsoft/windows nt/currentversion/fonts", true},
+        {"software/microsoft/windows nt/currentversion/fontsubstitutes", true},
+        {"software/microsoft/windows nt/currentversion/gre_initialize", true},
+        {"software/microsoft/windows nt/currentversion/image file execution options", true},
+        {"software/microsoft/windows nt/currentversion/language pack", true},
+        {"software/microsoft/windows nt/currentversion/networkcards", true},
+        {"software/microsoft/windows nt/currentversion/perflib", true},
+        {"software/microsoft/windows nt/currentversion/ports", true},
+        {"software/microsoft/windows nt/currentversion/print", true},
+        {"software/microsoft/windows nt/currentversion/profilelist", true},
+        {"software/microsoft/windows nt/currentversion/time zones", true},
+        {"software/policies", true},
+        {"software/registeredapplications", true},
+    };
+    const std::string path = lowerCase(key);
+    bool shared = true;   // outside Software
+    std::size_t longest = 0;
+    for (const Rule& rule : kRules) {
+        const bool matches = path.compare(0, rule.key.size(), rule.key) == 0 &&
+                             (path.size() == rule.key.size() || path[rule.key.size()] == '/');
+        if (matches && rule.key.size() > longest) {
+            longest = rule.key.size();
+            shared = rule.shared;
+        }
+    }
+    return shared;
 }
 
 std::string escapedFormatted(std::string_view text) {

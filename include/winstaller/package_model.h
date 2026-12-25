@@ -28,6 +28,13 @@ std::vector<SourceFile> listSourceFiles(const std::filesystem::path& folder);
 // '*' and '?' match within one name, "**" any number of folders. Upper and lower case ASCII are the same.
 bool matchesPattern(std::string_view pattern, std::string_view path);
 
+// Whether x86 and 64-bit programs see the same key under HKEY_LOCAL_MACHINE. `key` has '/' between its names.
+// From "Registry Keys Affected by WOW64" (Windows 7 and later), read 2026-12-24:
+// https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys
+// FROZEN: the answer goes into component GUIDs. A shared key taken for a separate one is the worse mistake: an
+// upgrade from x86 would delete the new version's value.
+bool isSharedMachineKey(const std::string& key);
+
 // Text for a Formatted column that must come out exactly as given.
 std::string escapedFormatted(std::string_view text);
 
