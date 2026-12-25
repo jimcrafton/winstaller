@@ -44,9 +44,13 @@ protected:
         const winstaller::ConfigResult config = winstaller::parseConfig(
             R"({ id: "com.example.hello", name: "Hello World", publisher: "Example", source: "s", version: ")" +
                 version + R"(", shortcuts: [{ name: "Hello", target: "bin/hello.exe" }], )" + more + "}", "a.json5");
-        EXPECT_TRUE(config.ok());
+        EXPECT_TRUE(config.ok()) << (config.ok() ? "" : config.errors.front().toString());
+        std::vector<winstaller::SourceFile> files{{"bin/hello.exe", thisExecutable(), fs::file_size(thisExecutable())}};
+        if (more.find("bin/hello.dll") != std::string::npos) {
+            files.push_back({"bin/hello.dll", thisExecutable(), fs::file_size(thisExecutable())});
+        }
         const winstaller::PackageModelResult package = winstaller::makePackageModel(
-            config.config, "a.json5", {{"bin/hello.exe", thisExecutable(), fs::file_size(thisExecutable())}});
+            config.config, "a.json5", files);
         EXPECT_TRUE(package.ok());
         return package.model;
     }

@@ -111,10 +111,59 @@ TEST(Config, UnknownKeysGetASuggestion) {
     expectOneError(parseWith("shortcuts: [{ name: \"A\", target: \"a.exe\", inn: \"startMenu\" }]"), "did you mean \"in\"?");
 }
 
-TEST(Config, LaterFeaturesAreNotCalledUnknown) {
-    for (const char* key : {"shell", "com", "services"}) {
-        expectOneError(parseWith(std::string(key) + ": []"), "not supported yet");
+TEST(Config, ReadsClassesHandlersAndServices) {
+    const ConfigResult result = parseWith(R"(scope: "machine",
+        com: [{ clsid: "{3f2504e0-4f89-41d3-9a0c-0305e82c3301}", dll: "bin\\a.dll", threading: "Both" }],
+        shell: [{ kind: "contextMenu", ext: ".foo", dll: "bin/A.DLL", clsid: "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}" },
+                { kind: "property", ext: ".foo", dll: "bin/b.dll", clsid: "{3F2504E0-4F89-41D3-9A0C-0305E82C3302}" }],
+        services: [{ name: "Sync", display: "My Sync", exe: "bin/s.exe", account: "NetworkService", start: "manual" },
+                   { name: "Other", exe: "bin/s.exe" }])");
+    ASSERT_TRUE(result.ok()) << messages(result);
+    const winstaller::Config& config = result.config;
+    ASSERT_EQ(config.com.size(), 1u);
+    EXPECT_EQ(config.com[0].clsid.value, "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}");
+    EXPECT_EQ(config.com[0].dll.value, "bin/a.dll");
+    EXPECT_EQ(config.com[0].threading, "Both");
+    ASSERT_EQ(config.shell.size(), 2u);
+    EXPECT_EQ(config.shell[0].kind, winstaller::ShellHandlerKind::ContextMenu);
+    EXPECT_EQ(config.shell[1].kind, winstaller::ShellHandlerKind::Property);
+    ASSERT_EQ(config.services.size(), 2u);
+    EXPECT_EQ(config.services[0].display.value, "My Sync");
+    EXPECT_EQ(config.services[0].account, winstaller::ServiceAccount::NetworkService);
+    EXPECT_FALSE(config.services[0].automatic);
+    EXPECT_EQ(config.services[1].display.value, "Other");
+    EXPECT_EQ(config.services[1].account, winstaller::ServiceAccount::LocalService);
+    EXPECT_TRUE(config.services[1].automatic);
+}
+
+TEST(Config, ChecksClassesAndHandlers) {
+    const std::string one = "clsid: \"{3F2504E0-4F89-41D3-9A0C-0305E82C3301}\"";
+    for (const char* id : {"{...}", "3F2504E0-4F89-41D3-9A0C-0305E82C3301", "{00000000-0000-0000-0000-000000000000}",
+                           "{3F2504E0-4F89-41D3-9A0C-0305E82C330G}"}) {
+        expectOneError(parseWith("com: [{ dll: \"a.dll\", clsid: \"" + std::string(id) + "\" }]"), "source code");
     }
+    expectOneError(parseWith("com: [{ dll: \"a.exe\", " + one + " }]"), "ends in \".dll\"");
+    expectOneError(parseWith("com: [{ dll: \"a.dll\", threading: \"STA\", " + one + " }]"), "must be one of: Apartment");
+    expectOneError(parseWith("com: [{ dll: \"a.dll\", " + one + " }, { dll: \"a.dll\", " + one + " }]"), "twice");
+    const std::string handler = "ext: \".foo\", dll: \"a.dll\", " + one + " }";
+    expectOneError(parseWith("com: [{ dll: \"b.dll\", " + one + " }], shell: [{ kind: \"preview\", " + handler + "]"),
+                   "already in another DLL");
+    expectOneError(parseWith("shell: [{ " + handler + "]"), "needs \"kind\"");
+    expectOneError(parseWith("shell: [{ kind: \"icon\", " + handler + "]"), "must be one of: thumbnail, preview");
+    expectOneError(parseWith("shell: [{ kind: \"preview\", " + handler + ", { kind: \"preview\", " + handler + "]"),
+                   "two \"preview\" handlers");
+    expectOneError(parseWith("shell: [{ kind: \"property\", " + handler + "]"), "needs \"scope\": \"machine\"");
+    EXPECT_TRUE(parseWith("shell: [{ kind: \"preview\", " + handler + ", { kind: \"thumbnail\", " + handler + "]").ok());
+}
+
+TEST(Config, ChecksServices) {
+    const std::string machine = "scope: \"machine\", services: ";
+    expectOneError(parseWith("services: [{ name: \"A\", exe: \"a.exe\" }]"), "need \"scope\": \"machine\"");
+    expectOneError(parseWith(machine + "[{ name: \"a/b\", exe: \"a.exe\" }]"), "can't contain /");
+    expectOneError(parseWith(machine + "[{ name: \"" + std::string(256, 'a') + "\", exe: \"a.exe\" }]"), "255");
+    expectOneError(parseWith(machine + "[{ name: \"A\", exe: \"a.exe\" }, { name: \"a\", exe: \"a.exe\" }]"), "two services");
+    expectOneError(parseWith(machine + "[{ name: \"A\", exe: \"a.exe\", account: \"me\" }]"), "must be one of: LocalService");
+    expectOneError(parseWith(machine + "[{ name: \"A\", exe: \"a.dll\" }]"), "ends in \".exe\"");
 }
 
 TEST(Config, RejectsARepeatedKey) {

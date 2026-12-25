@@ -21,8 +21,7 @@ using lex::json5::PrimitiveKind;
 using Names = std::vector<std::string>;
 
 const Names kKeys{"id", "name", "version", "publisher", "source", "exclude", "scope", "icon", "shortcuts",
-                  "fileTypes", "path", "registry", "$schema"};
-const Names kPlannedKeys{"shell", "com", "services"};
+                  "fileTypes", "path", "registry", "shell", "com", "services", "$schema"};
 
 bool contains(const Names& names, const std::string& name) {
     return std::find(names.begin(), names.end(), name) != names.end();
@@ -110,6 +109,26 @@ std::string fileNameProblem(const std::string& name) {
     return {};
 }
 
+bool endsWith(const std::string& text, const std::string& ending) {
+    return text.size() >= ending.size() && text.compare(text.size() - ending.size(), ending.size(), ending) == 0;
+}
+
+// "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" with hexadecimal digits, and not only zeros.
+bool isGuid(const std::string& text) {
+    static const std::string kForm = "{00000000-0000-0000-0000-000000000000}";
+    if (text.size() != kForm.size() || text == kForm) {
+        return false;
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        const bool digit = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (kForm[i] == '0' ? !digit : c != kForm[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::vector<std::string> splitPath(const std::string& path) {
     std::vector<std::string> parts;
     std::size_t start = 0;
@@ -145,6 +164,16 @@ private:
                                      const std::string& what);
     std::vector<const ASTNode*> items(const Fields& values, const std::string& key);
     std::optional<Text> shippedPath(std::optional<Text> path, const std::string& what);
+    // A shipped file that must end in `ending`, ".dll" or ".exe".
+    std::optional<Text> shippedProgram(const ASTNode& object, const Fields& values, const std::string& key,
+                                       const std::string& what, const std::string& ending);
+    std::optional<Text> extension(const ASTNode& object, const Fields& values, const std::string& what);
+    std::optional<Text> clsid(const ASTNode& object, const Fields& values, const std::string& what);
+    // One of `allowed`; `fallback` if the key is missing, or null with an error. An empty fallback makes it required.
+    std::optional<std::string> choice(const ASTNode& object, const Fields& values, const std::string& key,
+                                      const std::string& what, const Names& allowed, const std::string& fallback);
+    // One class lives in one DLL, wherever the config names it.
+    bool isInOneDll(const Text& clsid, const Text& dll);
 
     void readIdentity(const ASTNode& root, const Fields& values, const std::optional<ProductVersion>& version);
     void readScope(const Fields& values);
@@ -153,10 +182,14 @@ private:
     void readFileTypes(const Fields& values);
     void readPath(const Fields& values);
     void readRegistry(const Fields& values);
+    void readCom(const Fields& values);
+    void readShell(const Fields& values);
+    void readServices(const Fields& values);
 
     std::wstring_view source_;
     std::string file_;
     ConfigResult result_;
+    std::map<std::string, std::string> classDlls_;   // CLSID to its DLL, in lower case
 };
 
 Position ConfigReader::positionAt(std::size_t offset) const {
@@ -195,10 +228,6 @@ std::optional<ConfigReader::Fields> ConfigReader::fields(const ASTNode& object, 
         }
         const std::string key = toUtf8(child->key);
         if (!contains(known, key)) {
-            if (&known == &kKeys && contains(kPlannedKeys, key)) {
-                error(positionOf(*child), inQuotes(key) + " is not supported yet; remove it");
-                continue;
-            }
             const std::string close = suggestion(key, known);
             error(positionOf(*child), "unknown key " + inQuotes(key) + " in " + what + "; " +
                                           (close.empty() ? "use one of: " + joined(known)
@@ -273,6 +302,68 @@ std::optional<Text> ConfigReader::shippedPath(std::optional<Text> path, const st
         }
     }
     return path;
+}
+
+std::optional<Text> ConfigReader::shippedProgram(const ASTNode& object, const Fields& values, const std::string& key,
+                                                 const std::string& what, const std::string& ending) {
+    std::optional<Text> path = shippedPath(requiredText(object, values, key, what), inQuotes(key));
+    if (path && !endsWith(lowerCase(path->value), ending)) {
+        error(path->at, inQuotes(key) + " must be a file that ends in \"" + ending + "\"; got " + inQuotes(path->value));
+        return std::nullopt;
+    }
+    return path;
+}
+
+std::optional<Text> ConfigReader::extension(const ASTNode& object, const Fields& values, const std::string& what) {
+    std::optional<Text> out = requiredText(object, values, "ext", what);
+    if (out && (out->value.size() < 2 || out->value.front() != '.' || out->value.find(' ') != std::string::npos ||
+                !fileNameProblem(out->value).empty())) {
+        error(out->at, "\"ext\" must be a dot and an extension, like \".curvy\"; got " + inQuotes(out->value));
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::optional<Text> ConfigReader::clsid(const ASTNode& object, const Fields& values, const std::string& what) {
+    std::optional<Text> out = requiredText(object, values, "clsid", what);
+    if (out && !isGuid(out->value)) {
+        error(out->at, "\"clsid\" must be the class's GUID from its source code, like "
+                       "\"{3F2504E0-4F89-41D3-9A0C-0305E82C3301}\"; got " + inQuotes(out->value));
+        return std::nullopt;
+    }
+    if (out) {
+        for (char& c : out->value) {
+            c = c >= 'a' && c <= 'f' ? static_cast<char>(c - 'a' + 'A') : c;
+        }
+    }
+    return out;
+}
+
+std::optional<std::string> ConfigReader::choice(const ASTNode& object, const Fields& values, const std::string& key,
+                                                const std::string& what, const Names& allowed,
+                                                const std::string& fallback) {
+    if (values.count(key) == 0 && !fallback.empty()) {
+        return fallback;
+    }
+    const std::optional<Text> written = requiredText(object, values, key, what);
+    if (!written) {
+        return std::nullopt;
+    }
+    if (!contains(allowed, written->value)) {
+        error(written->at, inQuotes(key) + " must be one of: " + joined(allowed) + "; got " + inQuotes(written->value));
+        return std::nullopt;
+    }
+    return written->value;
+}
+
+bool ConfigReader::isInOneDll(const Text& clsid, const Text& dll) {
+    const auto added = classDlls_.emplace(clsid.value, lowerCase(dll.value));
+    if (added.second || added.first->second == lowerCase(dll.value)) {
+        return true;
+    }
+    error(dll.at, "the class " + clsid.value + " is already in another DLL, " + inQuotes(added.first->second) +
+                      "; use the same \"dll\", or another \"clsid\"");
+    return false;
 }
 
 void ConfigReader::readIdentity(const ASTNode& root, const Fields& values,
@@ -399,20 +490,14 @@ void ConfigReader::readFileTypes(const Fields& values) {
         if (!entry) {
             continue;
         }
-        const std::optional<Text> extension = requiredText(*item, *entry, "ext", "a file type");
+        const std::optional<Text> ext = extension(*item, *entry, "a file type");
         const std::optional<Text> name = requiredText(*item, *entry, "name", "a file type");
         const std::optional<Text> open = shippedPath(requiredText(*item, *entry, "open", "a file type"), "\"open\"");
-        if (extension) {
-            const std::string& value = extension->value;
-            if (value.size() < 2 || value.front() != '.' || value.find(' ') != std::string::npos ||
-                !fileNameProblem(value).empty()) {
-                error(extension->at, "\"ext\" must be a dot and an extension, like \".curvy\"; got " + inQuotes(value));
-            } else if (!seen.insert(lowerCase(value)).second) {
-                error(extension->at, "there are two file types for " + inQuotes(value) + "; remove one");
-            }
+        if (ext && !seen.insert(lowerCase(ext->value)).second) {
+            error(ext->at, "there are two file types for " + inQuotes(ext->value) + "; remove one");
         }
-        if (extension && name && open) {
-            result_.config.fileTypes.push_back({*extension, *name, *open});
+        if (ext && name && open) {
+            result_.config.fileTypes.push_back({*ext, *name, *open});
         }
     }
 }
@@ -484,6 +569,104 @@ void ConfigReader::readRegistry(const Fields& values) {
     }
 }
 
+void ConfigReader::readCom(const Fields& values) {
+    static const Names kKnown{"clsid", "dll", "threading"};
+    static const Names kThreading{"Apartment", "Both", "Free", "Neutral"};
+    std::set<std::string> seen;
+    for (const ASTNode* item : items(values, "com")) {
+        const std::optional<Fields> entry = fields(*item, "a COM class", kKnown);
+        if (!entry) {
+            continue;
+        }
+        const std::optional<Text> id = clsid(*item, *entry, "a COM class");
+        const std::optional<Text> dll = shippedProgram(*item, *entry, "dll", "a COM class", ".dll");
+        const std::optional<std::string> threading =
+            choice(*item, *entry, "threading", "a COM class", kThreading, "Apartment");
+        if (id && !seen.insert(id->value).second) {
+            error(id->at, "the class " + id->value + " is in \"com\" twice; remove one");
+        } else if (id && dll && isInOneDll(*id, *dll) && threading) {
+            result_.config.com.push_back({*id, *dll, *threading});
+        }
+    }
+}
+
+void ConfigReader::readShell(const Fields& values) {
+    static const Names kKnown{"kind", "ext", "dll", "clsid"};
+    static const Names kKinds{"thumbnail", "preview", "contextMenu", "property"};   // in the enum's order
+    std::set<std::string> seen;
+    for (const ASTNode* item : items(values, "shell")) {
+        const std::optional<Fields> entry = fields(*item, "a shell handler", kKnown);
+        if (!entry) {
+            continue;
+        }
+        const std::optional<std::string> kind = choice(*item, *entry, "kind", "a shell handler", kKinds, "");
+        const std::optional<Text> ext = extension(*item, *entry, "a shell handler");
+        const std::optional<Text> dll = shippedProgram(*item, *entry, "dll", "a shell handler", ".dll");
+        const std::optional<Text> id = clsid(*item, *entry, "a shell handler");
+        if (!kind || !ext || !dll || !id || !isInOneDll(*id, *dll)) {
+            continue;
+        }
+        if (*kind == "property" && result_.config.scope == Scope::User) {
+            error(positionOf(*item), "a \"property\" handler needs \"scope\": \"machine\", because Windows only looks for "
+                                     "it in the machine's registry");
+            continue;
+        }
+        // A file can have several context menu handlers, but only one of each other kind.
+        if (!seen.insert(*kind + lowerCase(ext->value) + (*kind == "contextMenu" ? id->value : "")).second) {
+            error(ext->at, "there are two " + inQuotes(*kind) + " handlers for " + inQuotes(ext->value) + "; remove one");
+            continue;
+        }
+        const auto index = std::find(kKinds.begin(), kKinds.end(), *kind) - kKinds.begin();
+        result_.config.shell.push_back({static_cast<ShellHandlerKind>(index), *ext, *dll, *id});
+    }
+}
+
+void ConfigReader::readServices(const Fields& values) {
+    static const Names kKnown{"name", "display", "exe", "account", "start"};
+    static const Names kAccounts{"LocalService", "NetworkService", "LocalSystem"};   // in the enum's order
+    static const Names kStarts{"auto", "manual"};
+    static constexpr std::size_t kMaxName = 255;   // the column in the MSI; Windows itself allows 256
+    const std::vector<const ASTNode*> services = items(values, "services");
+    if (!services.empty() && result_.config.scope == Scope::User) {
+        error(positionOf(*services.front()), "\"services\" need \"scope\": \"machine\", because Windows runs a service for "
+                                             "the whole machine");
+    }
+    std::set<std::string> seen;
+    for (const ASTNode* item : services) {
+        const std::optional<Fields> entry = fields(*item, "a service", kKnown);
+        if (!entry) {
+            continue;
+        }
+        const std::optional<Text> name = requiredText(*item, *entry, "name", "a service");
+        const std::optional<Text> display =
+            entry->count("display") != 0 ? requiredText(*item, *entry, "display", "a service") : name;
+        const std::optional<Text> exe = shippedProgram(*item, *entry, "exe", "a service", ".exe");
+        const std::optional<std::string> account =
+            choice(*item, *entry, "account", "a service", kAccounts, "LocalService");
+        const std::optional<std::string> start = choice(*item, *entry, "start", "a service", kStarts, "auto");
+        if (name) {
+            // Lengths in UTF-16, as Windows counts them.
+            if (name->value.find_first_of("/\\") != std::string::npos || toWide(name->value).size() > kMaxName) {
+                error(name->at, "a service's \"name\" can't contain / or \\, and has at most 255 characters");
+                continue;
+            }
+            if (!seen.insert(lowerCase(name->value)).second) {
+                error(name->at, "there are two services named " + inQuotes(name->value) + "; rename one");
+                continue;
+            }
+        }
+        if (display && toWide(display->value).size() > kMaxName) {
+            error(display->at, "\"display\" has at most 255 characters");
+            continue;
+        }
+        if (name && display && exe && account && start) {
+            const auto index = std::find(kAccounts.begin(), kAccounts.end(), *account) - kAccounts.begin();
+            result_.config.services.push_back(
+                {*name, *display, *exe, static_cast<ServiceAccount>(index), *start == "auto"});
+        }
+    }
+}
+
 ConfigResult ConfigReader::read(const lex::json5::ParseResult& parsed, const std::optional<ProductVersion>& version) {
     // With broken syntax the tree is a guess, so nothing more is reported.
     for (const lex::json5::ParseError& problem : parsed.errors) {
@@ -506,6 +689,9 @@ ConfigResult ConfigReader::read(const lex::json5::ParseResult& parsed, const std
             readFileTypes(*values);
             readPath(*values);
             readRegistry(*values);
+            readCom(*values);
+            readShell(*values);
+            readServices(*values);
         }
     }
     std::stable_sort(result_.errors.begin(), result_.errors.end(), [](const ConfigError& a, const ConfigError& b) {

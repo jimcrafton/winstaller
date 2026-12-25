@@ -30,6 +30,9 @@ def main():
     if not (build_dir / "winstaller.exe").exists():
         sys.exit(f"{build_dir} has no winstaller.exe. Build first.")
 
+    if not (build_dir / "examples").exists():
+        sys.exit(f"{build_dir} has no examples. Run examples/build_examples.py first.")
+
     results = ROOT / "out/sandbox/results" / time.strftime("%Y-%m-%d-%H%M%S")
     results.mkdir(parents=True)
     # Only what the tests need, and only the results folder can be written to. No network.

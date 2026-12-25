@@ -10,3 +10,4 @@ CMakeUserPresets.json
 # Python bytecode (install tests)
 __pycache__/
 *.pyc
+/examples/*/build/

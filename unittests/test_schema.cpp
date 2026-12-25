@@ -73,7 +73,7 @@ TEST(Schema, HasTheSameKeysAsTheConfigReader) {
     const ASTNode* properties = member(schema.root.get(), "properties");
 
     EXPECT_EQ(keysOf(properties), knownKeys("{ zzzzzzzzzzzzzzzz: 1 }"));
-    for (const std::string list : {"shortcuts", "fileTypes", "registry"}) {
+    for (const std::string list : {"shortcuts", "fileTypes", "registry", "shell", "com", "services"}) {
         const std::vector<std::string> known = knownKeys("{ " + list + ": [{ zzzzzzzzzzzzzzzz: 1 }] }");
         EXPECT_FALSE(known.empty()) << list;
         EXPECT_EQ(keysOf(member(member(member(properties, list), "items"), "properties")), known) << list;

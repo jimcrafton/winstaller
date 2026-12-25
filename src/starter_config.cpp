@@ -24,6 +24,9 @@ const char* const kStarterConfig = R"({
   // fileTypes: [{ ext: ".myapp", name: "My App Document", open: "bin/myapp.exe" }],
   // path: ["bin"],                  // folders to add to PATH
   // registry: [{ key: "Software/Example/My App", name: "InstallDir", value: "{app}" }],
+  // com: [{ clsid: "{...}", dll: "bin/myclasses.dll" }],
+  // shell: [{ kind: "thumbnail", ext: ".myapp", dll: "bin/myshell.dll", clsid: "{...}" }],
+  // services: [{ name: "MyAppSync", exe: "bin/sync.exe", start: "auto" }],   // needs scope "machine"
 }
 )";
 

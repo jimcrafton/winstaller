@@ -167,6 +167,9 @@ std::string acceptedBecause(const IceMessage& message, const PackageContents& pa
     if (message.check == "ICE61") {
         return "another build of the same version replaces the installed one";
     }
+    if (message.check == "ICE33") {
+        return "Microsoft calls these warnings obsolete";
+    }
     if (message.check == "ICE60") {
         for (const PackagedFile& file : package.files) {
             if (file.key == message.row && isFont(file.path)) {

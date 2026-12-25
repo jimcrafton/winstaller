@@ -35,6 +35,16 @@ constexpr int kUpgradeVersionMinInclusive = 256;
 constexpr int kUpgradeVersionMaxInclusive = 512;
 constexpr int kSourceCompressed = 2;
 constexpr int kSourceNoElevation = 8;
+constexpr int kServiceOwnProcess = 0x10;
+constexpr int kServiceAutomatic = 2;
+constexpr int kServiceManual = 3;
+constexpr int kServiceErrorNormal = 1;
+constexpr int kServiceErrorVital = 0x8000;      // the install fails if the service can't be created
+constexpr int kServiceEventStart = 0x1;
+constexpr int kServiceEventStop = 0x2;
+constexpr int kServiceEventUninstallStop = 0x20;
+constexpr int kServiceEventUninstallDelete = 0x80;
+constexpr int kServiceWait = 1;
 constexpr int kRootFollowsScope = -1;
 constexpr int kRootCurrentUser = 1;
 
@@ -82,12 +92,16 @@ void PackageWriter::write(const fs::path& msi) const {
     try {
         {
             Database database(unfinished, work.path());
-            database.createTables({
+            std::vector<const Table*> all{
                 &tables::kProperty, &tables::kDirectory, &tables::kComponent, &tables::kCreateFolder, &tables::kFile,
                 &tables::kMsiFileHash, &tables::kMedia, &tables::kFeature, &tables::kFeatureComponents, &tables::kRegistry,
                 &tables::kShortcut, &tables::kEnvironment, &tables::kIcon, &tables::kUpgrade,
                 &tables::kLaunchCondition, &tables::kInstallExecuteSequence, &tables::kInstallUISequence,
-            });
+            };
+            if (!model_.services.empty()) {
+                all.insert(all.end(), {&tables::kServiceInstall, &tables::kServiceControl});
+            }
+            database.createTables(all);
             writeProperties(database);
             writeDirectories(database);
             writeComponents(database);
@@ -213,6 +227,16 @@ void PackageWriter::writeSettings(Database& database) const {
     for (const ModelPathEntry& entry : model_.path) {
         database.insert(tables::kEnvironment, {entry.key, name, "[~];" + entry.folder, entry.component});
     }
+    for (const ModelService& service : model_.services) {
+        database.insert(tables::kServiceInstall, {
+            service.key, service.name, service.display, kServiceOwnProcess,
+            service.automatic ? kServiceAutomatic : kServiceManual, kServiceErrorNormal | kServiceErrorVital, {}, {},
+            textOrNull(service.account), {}, {}, service.component, {},
+        });
+        const int events = (service.automatic ? kServiceEventStart : 0) | kServiceEventStop | kServiceEventUninstallStop |
+                           kServiceEventUninstallDelete;
+        database.insert(tables::kServiceControl, {service.key, service.name, events, {}, kServiceWait, service.component});
+    }
 }
 
 void PackageWriter::writeUpgrade(Database& database) const {
@@ -265,6 +289,13 @@ void PackageWriter::writeSequences(Database& database) const {
         {"InstallFinalize", 6600},
         {"RemoveExistingProducts", 6601},
     };
+    // These need an administrator, so only packages with services have them.
+    static const Step kServices[] = {
+        {"StopServices", 1900},
+        {"DeleteServices", 2000},
+        {"InstallServices", 5800},
+        {"StartServices", 5900},
+    };
     static const Step kUserInterface[] = {
         {"FindRelatedProducts", 25},
         {"LaunchConditions", 100},
@@ -276,6 +307,11 @@ void PackageWriter::writeSequences(Database& database) const {
     };
     for (const Step& step : kExecute) {
         database.insert(tables::kInstallExecuteSequence, {std::string(step.action), {}, step.sequence});
+    }
+    if (!model_.services.empty()) {
+        for (const Step& step : kServices) {
+            database.insert(tables::kInstallExecuteSequence, {std::string(step.action), {}, step.sequence});
+        }
     }
     for (const Step& step : kUserInterface) {
         database.insert(tables::kInstallUISequence, {std::string(step.action), {}, step.sequence});

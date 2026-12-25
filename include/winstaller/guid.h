@@ -40,6 +40,9 @@ Guid upgradeCode(std::string_view productId);
 // Other components use a path that can't be a file's, because ':' isn't allowed in one (docs/plan.md):
 // "shortcut:startMenu/Hello.lnk", "fileType:.hello", "path:Hello/bin", "folder:Hello", "registry:Software/Example/Hello/Name".
 // In machine scope, "x86:" goes in front of the last three for an x86 app, whose folder and registry are elsewhere.
+// In user scope only in front of "registry:", for the keys in Software\Classes that x86 programs have for themselves.
+// "com:{CLSID}", with "x86:" in both scopes; "shell:thumbnail/.hello", "shell:preview/.hello", "shell:property/.hello",
+// "shell:contextMenu/.hello/{CLSID}" and "previewHandler:{CLSID}".
 Guid componentCode(std::string_view productId, Scope scope, std::string_view installedPath);
 
 }  // namespace winstaller

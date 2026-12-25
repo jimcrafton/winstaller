@@ -19,6 +19,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 import uuid
 import winreg
 from pathlib import Path
@@ -32,6 +34,9 @@ EXTENSION = ".winstallertest"
 PROGRAM_ID = PRODUCT_ID + EXTENSION
 SETTINGS_KEY = r"Software\winstaller Test"
 # Nested, with a space, letters outside ASCII and an empty file.
+SERVICE = "winstallertestservice"   # the start of every test service's name
+CLASS_IDS = {kind: "{7C0D9A5E-3B1F-4E62-9D47-5A8E1F20C6%02X}" % index
+             for index, kind in enumerate(["thumbnail", "preview", "contextMenu", "property", "class"])}
 DATA_FILES = {"lib/deep folder/g\u0119\u015b \u65e5\u672c.txt": b"data", "lib/empty.txt": b"", "lib/longname one.txt": b"1",
               "lib/longname two.txt": b"2"}
 
@@ -113,6 +118,15 @@ def value(root, path, name):
         return None
 
 
+def value_names(root, path):
+    """The names of a key's values; empty if the key doesn't exist or can't be read."""
+    try:
+        with open_key(root, path) as key:
+            return [winreg.EnumValue(key, index)[0] for index in range(winreg.QueryInfoKey(key)[1])]
+    except (FileNotFoundError, PermissionError):
+        return []
+
+
 def folder_entries(folder, pattern="*"):
     try:
         return {str(path) for path in folder.glob(pattern)}
@@ -141,7 +155,19 @@ def snapshot():
     found |= folder_entries(MSI_CACHE)
     hkcu, hklm = winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE
     found.add(f"PATH {comparable_path(stored_path())}")
+    associations = r"Software\Classes\SystemFileAssociations"
+    current_version = r"Software\Microsoft\Windows\CurrentVersion"
+    for root, label in ((hkcu, "HKCU"), (hklm, "HKLM")):
+        key = current_version + r"\PreviewHandlers"
+        found |= {f"{label}\\{key} value {name}" for name in value_names(root, key)}
+        found |= {f"{label}\\{current_version}\\{name}" for name in subkeys(root, current_version)
+                  if name in ("PreviewHandlers", "PropertySystem")}   # Windows adds others by itself
+    # Only ours: other services can come and go by themselves.
+    services = r"SYSTEM\CurrentControlSet\Services"
+    found |= {f"HKLM\\{services}\\{name}" for name in subkeys(hklm, services) if name.startswith(SERVICE)}
     for path in ["Software", SETTINGS_KEY, r"Software\Classes", "Software\\Classes\\" + EXTENSION,
+                 "Software\\Classes\\" + EXTENSION + r"\ShellEx", r"Software\Classes\CLSID",
+                 associations, associations + "\\" + EXTENSION, current_version + r"\PropertySystem\PropertyHandlers",
                  "Software\\Classes\\" + PROGRAM_ID, r"Software\winstaller", r"Software\winstaller" + "\\" + PRODUCT_ID, UNINSTALL_KEY,
                  INSTALLER_KEY, *(INSTALLER_KEY + "\\" + name for name in
                                   ("Products", "Features", "UpgradeCodes", "Components", "Assignments"))]:
@@ -151,6 +177,12 @@ def snapshot():
             # Where the registry values of an x86 app end up.
             x86 = path.replace("Software", r"Software\WOW6432Node", 1)
             found |= {f"HKLM\\{x86}\\{name}" for name in subkeys(hklm, x86)}
+    found.discard(r"HKCU\Software\RegisteredApplications")   # Windows makes it for a new user
+    # Windows makes these empty containers itself when they are missing.
+    found.discard(str(MSI_CACHE / "$PatchCache$"))
+    common = USER_PROGRAMS / "Common"
+    if not folder_entries(common):
+        found.discard(str(common))
     if MACHINE:
         # test_upgrades.py scope also installs for the user.
         found.add(f"user's PATH {comparable_path(stored_path(hkcu, 'Environment'))}")
@@ -160,7 +192,7 @@ def snapshot():
             found |= {f"HKLM\\{path}\\{name}" for name in subkeys(hklm, path)}
         # Windows Installer's own containers: on a new Windows, the first machine-wide install creates the one and the
         # uninstall removes the other. What they hold for a product is compared, here and above.
-        found -= {str(MSI_CACHE / "$PatchCache$"), r"HKLM\Software\Classes\Installer"}
+        found.discard(r"HKLM\Software\Classes\Installer")
         found |= folder_entries(MSI_CACHE / "$PatchCache$" / "Managed")
     found |= {f"HKLM\\{UNINSTALL_KEY}\\{name}" for name in subkeys(hklm, UNINSTALL_KEY)}
     for sid in subkeys(hklm, USER_DATA_KEY):
@@ -178,6 +210,15 @@ def related_products():
         if ctypes.windll.msi.MsiEnumRelatedProductsW(UPGRADE_CODE, 0, len(codes), buffer) != 0:
             return codes
         codes.append(buffer.value)
+
+
+def service(name=SERVICE):
+    """What Windows says about the service, or None."""
+    script = ("$s = Get-CimInstance Win32_Service -Filter \"Name='" + name + "'\"; if ($s) { $s | Select-Object DisplayName, "
+              "State, StartMode, StartName, PathName, ProcessId | ConvertTo-Json }")
+    result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True,
+                            timeout=120)
+    return json.loads(result.stdout) if result.stdout.strip() else None
 
 
 def installed_apps(display_name=NAME):
@@ -228,6 +269,24 @@ def associated_program():
               f"ctypes.windll.shlwapi.AssocQueryStringW(0, 2, '{EXTENSION}', None, b, ctypes.byref(n)); print(b.value)")
     return subprocess.run([sys.executable, "-X", "utf8", "-c", script], capture_output=True, text=True,
                           encoding="utf-8", timeout=30).stdout.strip()
+
+
+def open_document(path):
+    """Opens a file the way a double-click does. In a new process, because the shell caches what opens what."""
+    subprocess.run([sys.executable, "-X", "utf8", "-c", "import os, sys; os.startfile(sys.argv[1])", str(path)], timeout=60)
+
+
+def opened_with(path):
+    """What the test product's program got when Windows opened this document: see testapp/main.cpp."""
+    received = path.with_name(path.name + ".opened")
+    received.unlink(missing_ok=True)
+    path.write_bytes(b"test")
+    open_document(path)
+    for _ in range(100):
+        if received.exists() and received.read_bytes().endswith(b"\n"):
+            return received.read_text(encoding="utf-8").splitlines()
+        time.sleep(0.1)
+    return ["the program didn't start"]
 
 
 # --- Actions ------------------------------------------------------------------------------------------------------
@@ -299,8 +358,10 @@ def icon_contents(version):
     return struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, len(bitmap), 22) + bitmap
 
 
-def build(build_dir, folder, version, name=NAME, exe=None, label="", scope="machine" if MACHINE else "user"):
-    """`label` goes into the MSI's file name, to keep packages apart."""
+def build(build_dir, folder, version, name=NAME, exe=None, label="", scope="machine" if MACHINE else "user",
+          programs=None, more=None):
+    """`label` goes into the MSI's file name, to keep packages apart. `programs` are more files to ship, {path: source},
+    and `more` is added to the config."""
     stage = folder / "stage" / (version + label)
     if stage.exists():
         shutil.rmtree(stage)
@@ -309,6 +370,10 @@ def build(build_dir, folder, version, name=NAME, exe=None, label="", scope="mach
         (stage / path).write_bytes(contents)
     (stage / EXE_PATH).parent.mkdir()
     shutil.copy(exe or app_exe(build_dir, version), stage / EXE_PATH)
+
+    for path, source in (programs or {}).items():
+        (stage / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source, stage / path)
 
     program = EXE_PATH.as_posix()
     (folder / f"{version}.ico").write_bytes(icon_contents(version))
@@ -322,6 +387,7 @@ def build(build_dir, folder, version, name=NAME, exe=None, label="", scope="mach
         "path": ["bin"],
         "registry": [{"key": SETTINGS_KEY, "name": "Program", "value": "{app}/bin/" + EXE_NAME},
                      {"key": SETTINGS_KEY, "name": "Literal", "value": "#[a]{b}"}],
+        **(more or {}),
     }, indent=2), encoding="utf-8")
     msi = folder / f"winstallertest-{version}{label}.msi"
     subprocess.run([str(build_dir / "winstaller.exe"), "build", str(config), "--out", str(msi)], check=True,
@@ -350,6 +416,11 @@ def check_installed(version, name=NAME):
     check("the file type has its name", description == "winstaller {Test} [Document]", str(description))
     program = associated_program()
     check("the file type opens the exe", program.lower() == str(exe).lower(), program)
+    with tempfile.TemporaryDirectory(prefix="winstaller documents ") as documents:
+        for document in ("plain", "my big report", "g\u0119\u015b \u65e5\u672c & 100% %TEMP% (1)"):
+            path = Path(documents).resolve() / (document + EXTENSION)
+            arguments = opened_with(path)
+            check(f"opening {ascii(path.name)} gives the program its full path", arguments == [str(path)], ascii(arguments))
     # {app} keeps the '/' that follows later names, as written in the config.
     setting = value(SCOPE_ROOT, SETTINGS_KEY, "Program") or ""
     check("the registry value points at the exe", Path(setting) == exe, setting)

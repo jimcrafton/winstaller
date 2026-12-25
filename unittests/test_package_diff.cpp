@@ -111,3 +111,32 @@ TEST(PackageDiff, FindsAnX86InstallLeftBehind) {
     before.registry[0].x86View = false;
     EXPECT_EQ(codes(comparePackages(before, after)), Codes{"architecture-changed"});
 }
+
+// Windows Installer removes a service with the component of its exe, so its name and its exe have to change together.
+TEST(PackageDiff, AServiceAndItsExeChangeTogether) {
+    PackageContents before = package("1.0.0");
+    before.scope = "machine";
+    before.services = {{"Sync", "Sync", before.files[0].path, "LocalSystem", "auto", before.files[0].component}};
+    PackageContents after = before;
+    after.version = "1.1.0";
+    after.productCode = "{another}";
+    EXPECT_EQ(codes(comparePackages(before, after)), Codes{});
+
+    PackageContents renamed = after;
+    renamed.services[0].name = "Sync2";
+    EXPECT_EQ(codes(comparePackages(before, renamed)), Codes{"left-behind"});
+
+    PackageContents dropped = after;
+    dropped.services.clear();
+    EXPECT_EQ(codes(comparePackages(before, dropped)), Codes{"left-behind"});
+    dropped.files.erase(dropped.files.begin());
+    EXPECT_EQ(codes(comparePackages(before, dropped)), Codes{});
+
+    PackageContents moved = after;
+    moved.files[0].path = "ProgramFiles64Folder/Hello/new/a.exe";
+    moved.files[0].component = moved.services[0].component = "{moved}";
+    moved.services[0].exe = moved.files[0].path;
+    EXPECT_EQ(codes(comparePackages(before, moved)), Codes{"deleted-by-upgrade"});
+    moved.services[0].name = "Sync2";
+    EXPECT_EQ(codes(comparePackages(before, moved)), Codes{});
+}

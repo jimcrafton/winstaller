@@ -35,6 +35,10 @@ bool matchesPattern(std::string_view pattern, std::string_view path);
 // upgrade from x86 would delete the new version's value.
 bool isSharedMachineKey(const std::string& key);
 
+// Whether x86 programs see a key of their own instead: under HKEY_LOCAL_MACHINE for machine scope, HKEY_CURRENT_USER for
+// user scope. A user's registry is shared, except for the separate keys in Software\Classes. From the same table. FROZEN.
+bool hasX86View(Scope scope, const std::string& key);
+
 // Text for a Formatted column that must come out exactly as given.
 std::string escapedFormatted(std::string_view text);
 
@@ -86,6 +90,15 @@ struct ModelPathEntry {
     std::string folder;              // Formatted
 };
 
+struct ModelService {
+    std::string key;
+    std::string component;           // the exe's
+    std::string name;                // these three are Formatted
+    std::string display;
+    std::string account;             // empty for LocalSystem
+    bool automatic = true;
+};
+
 struct PackageModel {
     std::string id;
     std::string name;
@@ -101,6 +114,7 @@ struct PackageModel {
     std::vector<ModelRegistryValue> registry;
     std::vector<ModelShortcut> shortcuts;
     std::vector<ModelPathEntry> path;
+    std::vector<ModelService> services;
 };
 
 struct PackageModelResult {

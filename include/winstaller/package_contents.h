@@ -35,7 +35,7 @@ struct PackagedShortcut {
 
 struct PackagedRegistryValue {
     std::string root;       // "HKCU", "HKLM", "HKCR" or "HKU"; "HKCU or HKLM" if the installing user decides
-    bool x86View = false;   // in the part of HKLM that only 32-bit programs see
+    bool x86View = false;   // in a part of the registry that only 32-bit programs see
     std::string key;        // with '\'
     std::string name;       // empty for the default value
     std::string value;
@@ -46,6 +46,15 @@ struct PackagedVariable {   // an entry for an environment variable, normally PA
     std::string name;
     bool machine = false;
     std::string value;
+    std::string component;
+};
+
+struct PackagedService {
+    std::string name;
+    std::string display;
+    std::string exe;            // the file's path
+    std::string account;        // "LocalSystem" if the MSI names none
+    std::string start;          // "auto", "manual", "disabled", or a number winstaller doesn't know
     std::string component;
 };
 
@@ -65,6 +74,7 @@ struct PackageContents {
     std::vector<PackagedShortcut> shortcuts;
     std::vector<PackagedRegistryValue> registry;
     std::vector<PackagedVariable> variables;
+    std::vector<PackagedService> services;
 
     bool madeByWinstaller() const { return madeWith == "winstaller"; }
     // Relative to the install folder where possible: "bin/hello.exe".

@@ -1,7 +1,7 @@
 # winstaller — design plan
 
 *Drafted 2026-12-21. Feature 40 in the cpp_codetools roadmap. `winstaller build` makes an MSI
-from a config. Progress is in `docs/ms-1.md` and `docs/ms-2.md`.*
+from a config. Progress is in `docs/ms-1.md` to `docs/ms-3.md`.*
 
 A small Windows command-line tool that turns a folder and a short JSON5 file into a correct MSI. It supports a fixed
 subset of Windows Installer, chosen so the author never sees a GUID, a component rule or an install sequence.
@@ -61,8 +61,8 @@ test before code relies on them.
 - `{app}` in a registry value is the install folder. It ends in a backslash, and a slash right after `{app}` is dropped.
   All other text is literal. `{` and `}` are escaped like `[` and `]`: otherwise Windows Installer drops them around
   escaped brackets (checked with `MsiFormatRecord`).
-- The CPU architecture is not configured. It is read from the programs the config names (`shortcuts`, `fileTypes`), which
-  must agree. Other shipped files can be anything: a bundled Python holds launchers for several CPUs. If the config names
+- The CPU architecture is not configured. It is read from the programs and DLLs the config names (`shortcuts`, `fileTypes`,
+  `shell`, `com`, `services`), which must agree. Other shipped files can be anything: a bundled Python holds launchers for several CPUs. If the config names
   no program, all shipped executables must agree.
 - Unknown keys are errors, with a suggestion. A published JSON Schema (`schema/`) drives editors and GUIs; a config can
   name it with `"$schema"`, which is ignored. A unit test compares its keys with the config reader's.
@@ -124,7 +124,16 @@ ICE accept it. The summary information stays at 1252: with UTF-8, Windows Instal
   folder and its view of `HKLM\Software` are its own. Not for registry keys that x86 and 64-bit programs share: with two
   GUIDs, removing the old version would delete the new one's value. `isSharedMachineKey` in `src/package_model.cpp` lists
   them, from [Microsoft's table](https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys). x64 and
-  Arm64 share everything, and so does `user` scope.
+  Arm64 share everything.
+  - In `user` scope an x86 app shares everything except `HKCU\Software\Classes\CLSID`, `Interface`, `DirectShow`,
+    `Media Type` and `MediaFoundation`, which have a 32-bit part in the same table. Only `registry:` entries there get `x86:`
+    (`hasX86View`). Settled with the user on 2026-12-25, before any such package had shipped; frozen like the rest.
+- COM classes and handlers (MS-3) have a component each, with these GUID paths. Everything in one follows from its path:
+  - `com:{CLSID}`: the class, its DLL and threading model. `x86:` goes in front for an x86 app, in both scopes.
+  - `shell:thumbnail/<ext>`, `shell:preview/<ext>`, `shell:property/<ext>`, `shell:contextMenu/<ext>/{CLSID}`: what connects the
+    extension to the class. The CLSID is in the last one because it is the registry key's name.
+  - `previewHandler:{CLSID}`: the class's AppID and its entry in the list of preview handlers.
+- A service has no component of its own: Windows Installer wants it in the component of its exe.
 
 **Versions** (`src/product_version.cpp`)
 - Three numbers, at most 255.255.65535. Windows Installer ignores a fourth, so a fourth non-zero number is an error.
@@ -188,19 +197,46 @@ ICE accept it. The summary information stays at 1252: with UTF-8, Windows Instal
 
 - The tool writes the registry rows itself. It never runs `DllRegisterServer`: Windows Installer can't track or undo it.
 - v1 kinds: `thumbnail`, `preview`, `contextMenu`, `property`, plus plain `com` classes.
-- `property` handlers need `scope: "machine"`. Check each other kind against both scopes and reject what can't work.
-  **(verify per kind)** Elevated programs ignore per-user COM classes.
-- **Locked DLLs:** Explorer or a helper process may hold the old DLL during an upgrade, which can force a reboot. Advice
-  in the docs: keep shell code in a small separate DLL with the version in its file name.
+- `property` handlers need `scope: "machine"`: Microsoft documents their list only under HKLM. The other kinds work in
+  both scopes. Checked 2026-12-25 with `test_shell.py` in Windows Sandbox, in `user` scope as a standard user.
+- Microsoft's page on the merged `HKEY_CLASSES_ROOT` says that a program with administrator rights ignores per-user classes
+  if User Account Control is off. It doesn't say what happens when it is on. Seen in the Sandbox, where it is off: for an
+  administrator with a restricted token, per-user previews worked, and thumbnails and menu entries didn't.
+- Handlers are registered for the extension, not for the app's ProgID: winstaller doesn't make the app the default, so a
+  handler on its ProgID would often not be used. `thumbnail` and `preview` go under `<ext>\ShellEx`, `contextMenu` under
+  `SystemFileAssociations\<ext>\ShellEx`. Microsoft's pages only describe the ProgID. Checked with the same test, on an
+  extension that belongs to another program.
+- `shell` in an x86 package is an error, because a 64-bit Explorer can't load an x86 DLL.
+- The registry rows go in the `Registry` table, not in `Class`. ICE33 used to warn about that; Microsoft calls those warnings
+  obsolete, and the current checks don't give them.
+- **Locked DLLs:** after a thumbnail, Windows keeps the DLL in a helper process for a few seconds, and Restart Manager doesn't
+  close that one. An upgrade in that time, seen 2026-12-25 with `test_shell.py`:
+  - `machine`: works, returns 3010 (restart needed), and the old thumbnail stays until the helper process ends.
+  - `user`: fails with error 1310 and goes back to the old version, which keeps working. Without an administrator, Windows
+    Installer can't leave the old file for the next restart. Trying again a little later works.
+  - Advice in the README: a small separate DLL with the version in its file name. Checked with `test_shell.py new-name`: the
+    upgrade works the first time in both scopes, without a restart, and the new handlers are used. Not tested in `user` scope
+    while another program also has the DLL open.
+- **Restart Manager** may close other programs that use a file being replaced, in a silent install without asking. A console
+  program gets Ctrl+C. This is Windows Installer's default, for every package. In one Sandbox run it closed the test's program,
+  in the next it left it open, probably because the helper process, which it can't close, had the DLL too.
 - **Windows 11's main context menu:** classic handlers show only under "Show more options". The top level needs a signed
   package registered beside the app. Not in v1.
-- Telling Explorer that associations changed (`SHChangeNotify`) is left to the app's first run, unless testing shows
-  Windows Installer already does it for plain registry rows.
+- Windows Installer tells Explorer itself that associations changed (`SHCNE_ASSOCCHANGED`), also for plain registry rows. Checked
+  2026-12-25 with a listener in `test_shell.py`, on a package with a file type and handlers.
 
 ## Services
 
 - `scope: "machine"` only. Accounts: `LocalService`, `NetworkService`, `LocalSystem`. No user accounts, so no passwords.
-- Stopped before files are replaced, started after, removed on uninstall.
+- Stopped before files are replaced, started after, removed on uninstall. `start: "manual"` isn't started, also not when it ran
+  before an upgrade.
+- The install fails if the service can't be created. A service that doesn't start in 30 seconds: **(verify)**.
+- **In an upgrade, a service stays or goes with its exe's component**, and so with its exe's path. The same name with another exe
+  path: removing the old version deletes the service. Another name with the same path: the old service stays. `diff` reports
+  both as errors. Checked 2026-12-25 in Windows Sandbox (`test_services.py moved` and `renamed`). Changing name and path together
+  is safe by the same rule, but not tested.
+- A new account, display name or product name in an upgrade is applied to the existing service. Microsoft's pages don't say so;
+  checked with `test_services.py upgrade` and `product-name`.
 - Restart-on-failure rules are set by the service itself.
 
 ## Custom actions
@@ -286,6 +322,9 @@ MS-0 includes the upgrade on purpose: it is the riskiest part.
 ## Open questions
 
 1. Licence.
-2. Does `shell` add the version to the DLL's file name automatically, or only advise it?
+2. Does `shell` add the version to the DLL's file name automatically, or only advise it? It matters in `user` scope: see Locked
+   DLLs.
+3. A key for files in the user's data folders? Today the app copies them when it starts (`examples/journal`), which keeps the
+   user's changes and works for every user. An MSI would have to replace, skip or remove files that the user changed.
 
 Settled: the VC++ runtime is left to the project's install rules, which ship its DLLs. winstaller adds nothing.

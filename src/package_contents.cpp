@@ -48,6 +48,12 @@ std::string PackageContents::toText() const {
             out += "  " + variable.name + (variable.machine ? " (machine): " : " (user): ") + variable.value + "\n";
         }
     }
+    if (!services.empty()) {
+        out += heading("Services", services.size());
+        for (const PackagedService& service : services) {
+            out += "  " + service.name + ": " + shortPath(service.exe) + ", " + service.account + ", " + service.start + "\n";
+        }
+    }
     if (!registry.empty()) {
         out += heading("Registry", registry.size());
         for (const PackagedRegistryValue& entry : registry) {
@@ -93,6 +99,14 @@ JsonObject PackageContents::toJson() const {
                            .text("value", variable.value).text("component", variable.component));
     }
     out.objects("environment", list);
+
+    list.clear();
+    for (const PackagedService& service : services) {
+        list.push_back(JsonObject().text("name", service.name).text("display", service.display).text("exe", service.exe)
+                           .text("account", service.account).text("start", service.start)
+                           .text("component", service.component));
+    }
+    out.objects("services", list);
 
     list.clear();
     for (const PackagedRegistryValue& entry : registry) {

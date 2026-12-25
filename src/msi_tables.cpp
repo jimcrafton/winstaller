@@ -164,6 +164,31 @@ const Table kIcon{"Icon", {
     text("Data", "v0", "Binary"),
 }};
 
+const Table kServiceInstall{"ServiceInstall", {
+    text("ServiceInstall", "s72", "Identifier", kKey),
+    text("Name", "s255", "Formatted"),
+    text("DisplayName", "L255", "Formatted"),
+    number("ServiceType", "i4", "-2147483647", kLongMax),
+    number("StartType", "i4", "0", "4"),
+    number("ErrorControl", "i4", "-2147483647", kLongMax),
+    text("LoadOrderGroup", "S255", "Formatted"),
+    text("Dependencies", "S255", "Formatted"),
+    text("StartName", "S255", "Formatted"),
+    text("Password", "S255", "Formatted"),
+    text("Arguments", "S255", "Formatted"),
+    reference("Component_", "s72", "Component"),
+    text("Description", "L255", "Text"),
+}};
+
+const Table kServiceControl{"ServiceControl", {
+    text("ServiceControl", "s72", "Identifier", kKey),
+    text("Name", "l255", "Formatted"),
+    number("Event", "i2", "0", "187"),
+    text("Arguments", "L255", "Formatted"),
+    number("Wait", "I2", "0", "1"),
+    reference("Component_", "s72", "Component"),
+}};
+
 const Table kUpgrade{"Upgrade", {
     text("UpgradeCode", "s38", "Guid", kKey),
     text("VersionMin", "S20", "Text", kKey),

@@ -88,6 +88,9 @@ private:
     void addFileTypes();
     void addPath();
     void addRegistry();
+    void addComClasses();
+    void addShellHandlers();
+    void addServices();
 
     // Null, with an error, if the config names a file that isn't shipped.
     const SourceFile* shippedFile(const Text& path);
@@ -237,6 +240,15 @@ void ModelBuilder::findArchitecture() {
     }
     for (const FileType& type : config_.fileTypes) {
         addProgram(type.open);
+    }
+    for (const ComClass& type : config_.com) {
+        addProgram(type.dll);
+    }
+    for (const ShellHandler& handler : config_.shell) {
+        addProgram(handler.dll);
+    }
+    for (const Service& service : config_.services) {
+        addProgram(service.exe);
     }
     if (programs.empty()) {
         for (const SourceFile& file : files_) {
@@ -388,11 +400,117 @@ void ModelBuilder::addRegistry() {
     for (const RegistryValue& entry : config_.registry) {
         const std::string key = nextRegistryKey();
         const std::string codePath = "registry:" + entry.key.value + "/" + entry.name.value;
-        const std::string component =
-            addRegistryComponent(isSharedMachineKey(entry.key.value) ? codePath : codePathByPlace(codePath), key);
+        const bool ownView =
+            result_.model.architecture == Architecture::X86 && hasX86View(config_.scope, entry.key.value);
+        const std::string component = addRegistryComponent(ownView ? "x86:" + codePath : codePath, key);
         result_.model.registry.push_back({key, component, RegistryRoot::Scope,
                                           escapedFormatted(withBackslashes(entry.key.value)),
                                           escapedFormatted(entry.name.value), withAppFolder(entry.value.value)});
+    }
+}
+
+// Classes from "com", and those the shell handlers use.
+void ModelBuilder::addComClasses() {
+    std::vector<ComClass> classes = config_.com;
+    std::set<std::string> known;
+    for (const ComClass& type : classes) {
+        known.insert(type.clsid.value);
+    }
+    for (const ShellHandler& handler : config_.shell) {
+        if (known.insert(handler.clsid.value).second) {
+            classes.push_back({handler.clsid, handler.dll, "Apartment"});   // what Explorer asks for
+        }
+    }
+    std::vector<ModelRegistryValue>& registry = result_.model.registry;
+    for (const ComClass& type : classes) {
+        const SourceFile* dll = shippedFile(type.dll);
+        if (dll == nullptr) {
+            continue;
+        }
+        // Everything here follows from the CLSID, so the DLL can get another name in an upgrade. Unlike the other
+        // settings, 32-bit programs have their own classes in user scope too ("Registry Keys Affected by WOW64").
+        const std::string codePath =
+            (result_.model.architecture == Architecture::X86 ? "x86:com:" : "com:") + type.clsid.value;
+        const std::string component = addRegistryComponent(codePath, nextRegistryKey());
+        const std::string key = "Software\\Classes\\CLSID\\" + escapedFormatted(type.clsid.value);
+        const auto add = [&](const std::string& path, const std::string& name, const std::string& value) {
+            registry.push_back({nextRegistryKey(), component, RegistryRoot::Scope, path, name, value});
+        };
+        add(key + "\\InprocServer32", "", installedPath(dll->path));   // the key path
+        add(key + "\\InprocServer32", "ThreadingModel", type.threading);
+        add(key, "", withAppFolder(config_.name.value));   // for tools that list classes
+    }
+}
+
+// Registered for the extension and not for our ProgID, so that they work whichever program opens the file.
+void ModelBuilder::addShellHandlers() {
+    static const std::string kClasses = "Software\\Classes\\";
+    static const std::string kCurrentVersion = "Software\\Microsoft\\Windows\\CurrentVersion\\";
+    if (!config_.shell.empty() && result_.model.architecture == Architecture::X86) {
+        error(config_.shell.front().dll.at, "Explorer on 64-bit Windows can't load an x86 DLL; build the app and its "
+                                            "\"shell\" DLLs for x64 or Arm64");
+        return;
+    }
+    std::vector<ModelRegistryValue>& registry = result_.model.registry;
+    std::set<std::string> previewClasses;
+    for (const ShellHandler& handler : config_.shell) {
+        const std::string extension = lowerCase(handler.extension.value);
+        const std::string clsid = escapedFormatted(handler.clsid.value);
+        std::string codePath;
+        std::string key;
+        switch (handler.kind) {
+            case ShellHandlerKind::Thumbnail:
+                codePath = "shell:thumbnail/" + extension;
+                key = kClasses + escapedFormatted(extension + "\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}");
+                break;
+            case ShellHandlerKind::Preview:
+                codePath = "shell:preview/" + extension;
+                key = kClasses + escapedFormatted(extension + "\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}");
+                break;
+            case ShellHandlerKind::ContextMenu:
+                // The CLSID is the key's name, so it is in the GUID too.
+                codePath = "shell:contextMenu/" + extension + "/" + handler.clsid.value;
+                key = kClasses + "SystemFileAssociations\\" + escapedFormatted(extension) +
+                      "\\ShellEx\\ContextMenuHandlers\\" + clsid;
+                break;
+            case ShellHandlerKind::Property:
+                codePath = "shell:property/" + extension;
+                key = kCurrentVersion + "PropertySystem\\PropertyHandlers\\" + escapedFormatted(extension);
+                break;
+        }
+        const std::string row = nextRegistryKey();
+        registry.push_back({row, addRegistryComponent(codePath, row), RegistryRoot::Scope, key, "", clsid});
+
+        if (handler.kind == ShellHandlerKind::Preview && previewClasses.insert(handler.clsid.value).second) {
+            // Previews run in Prevhost.exe, which this AppID stands for. The list of handlers is for debugging tools.
+            const std::string hostRow = nextRegistryKey();
+            const std::string component = addRegistryComponent("previewHandler:" + handler.clsid.value, hostRow);
+            registry.push_back({hostRow, component, RegistryRoot::Scope, kClasses + "CLSID\\" + clsid, "AppID",
+                                escapedFormatted("{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}")});
+            registry.push_back({nextRegistryKey(), component, RegistryRoot::Scope, kCurrentVersion + "PreviewHandlers",
+                                clsid, withAppFolder(config_.name.value)});
+        }
+    }
+}
+
+// Windows Installer wants a service in the component of its exe. So the exe's path decides the service's fate in an
+// upgrade, see comparePackages.
+void ModelBuilder::addServices() {
+    for (const Service& service : config_.services) {
+        const SourceFile* exe = shippedFile(service.exe);
+        if (exe == nullptr) {
+            continue;
+        }
+        const std::size_t index = static_cast<std::size_t>(exe - files_.data());   // the model's files are in this order
+        std::string account;
+        switch (service.account) {
+            case ServiceAccount::LocalService: account = "NT AUTHORITY\\LocalService"; break;
+            case ServiceAccount::NetworkService: account = "NT AUTHORITY\\NetworkService"; break;
+            case ServiceAccount::LocalSystem: break;
+        }
+        result_.model.services.push_back({"v" + std::to_string(result_.model.services.size() + 1),
+                                          result_.model.files.at(index).component, escapedFormatted(service.name.value),
+                                          escapedFormatted(service.display.value), account, service.automatic});
     }
 }
 
@@ -416,6 +534,9 @@ PackageModelResult ModelBuilder::build(const std::vector<SourceFile>& sourceFile
     if (result_.ok()) {   // otherwise the same missing files would be reported again
         addShortcuts();
         addFileTypes();
+        addComClasses();
+        addShellHandlers();
+        addServices();
     }
     addPath();
     addRegistry();
@@ -477,6 +598,12 @@ std::vector<SourceFile> listSourceFiles(const fs::path& folder) {
 
 bool matchesPattern(std::string_view pattern, std::string_view path) {
     return matches(pattern, path);
+}
+
+bool hasX86View(Scope scope, const std::string& key) {
+    static const std::string kClasses = "software/classes/";
+    const bool classes = lowerCase(key.substr(0, kClasses.size())) == kClasses;
+    return !isSharedMachineKey(key) && (scope == Scope::Machine || classes);
 }
 
 bool isSharedMachineKey(const std::string& key) {

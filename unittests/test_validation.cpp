@@ -42,6 +42,15 @@ const char* const kEverything =
 
 }  // namespace
 
+TEST_F(ValidationTest, ServicesClassesAndHandlersPassTheStandardChecks) {
+    const std::string clsid = "dll: \"bin/hello.dll\", clsid: \"{3F2504E0-4F89-41D3-9A0C-0305E82C3301}\" }";
+    const std::string shell = "com: [{ " + clsid + "], shell: [{ kind: \"thumbnail\", ext: \".foo\", " + clsid +
+                              ", { kind: \"preview\", ext: \".foo\", " + clsid + ", { kind: \"contextMenu\", ext: \".foo\", " + clsid;
+    EXPECT_EQ(problems(build("user.msi", "1.0.0", shell + "]")), "");
+    EXPECT_EQ(problems(build("machine.msi", "1.0.0", "scope: \"machine\", " + shell + ", { kind: \"property\", ext: \".foo\", " + clsid +
+                             "], services: [{ name: \"Sync\", exe: \"bin/hello.exe\" }]")), "");
+}
+
 TEST_F(ValidationTest, BothScopesPassTheStandardChecks) {
     EXPECT_EQ(problems(build("user.msi", "1.0.0", kEverything)), "");
     EXPECT_EQ(problems(build("machine.msi", "1.0.0", std::string(kEverything) + ", scope: \"machine\"")), "");

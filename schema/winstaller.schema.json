@@ -98,9 +98,68 @@
           "value": { "type": "string", "minLength": 1, "description": "Text. {app} stands for the install folder." }
         }
       }
+    },
+    "shell": {
+      "type": "array",
+      "description": "Explorer handlers: DLLs that show thumbnails, previews, menu entries or properties of a file type.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "ext", "dll", "clsid"],
+        "properties": {
+          "kind": { "enum": ["thumbnail", "preview", "contextMenu", "property"], "description": "\"property\" needs scope \"machine\"." },
+          "ext": { "$ref": "#/definitions/extension" },
+          "dll": { "$ref": "#/definitions/dll", "description": "The DLL with the handler, inside \"source\". Not x86." },
+          "clsid": { "$ref": "#/definitions/clsid" }
+        }
+      }
+    },
+    "com": {
+      "type": "array",
+      "description": "COM classes in DLLs. Classes named in \"shell\" don't have to be here.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["clsid", "dll"],
+        "properties": {
+          "clsid": { "$ref": "#/definitions/clsid" },
+          "dll": { "$ref": "#/definitions/dll", "description": "The DLL with the class, inside \"source\"." },
+          "threading": { "enum": ["Apartment", "Both", "Free", "Neutral"], "default": "Apartment" }
+        }
+      }
+    },
+    "services": {
+      "type": "array",
+      "description": "Windows services. They need scope \"machine\".",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "exe"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^\\\\/]+$", "description": "The service's identity. To change it, change the exe's path too." },
+          "display": { "type": "string", "minLength": 1, "maxLength": 255, "description": "The name people see. Default: \"name\"." },
+          "exe": { "allOf": [{ "$ref": "#/definitions/shippedPath" }], "pattern": "\\.[eE][xX][eE]$", "description": "The service's program, inside \"source\"." },
+          "account": { "enum": ["LocalService", "NetworkService", "LocalSystem"], "default": "LocalService" },
+          "start": { "enum": ["auto", "manual"], "default": "auto", "description": "\"auto\" starts it with Windows and at the end of the install." }
+        }
+      }
     }
   },
   "definitions": {
+    "extension": {
+      "type": "string",
+      "pattern": "^\\.[^\\\\/:*?\"<>| ]+$",
+      "description": "The extension with its dot, like \".curvy\"."
+    },
+    "clsid": {
+      "type": "string",
+      "pattern": "^\\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\\}$",
+      "description": "The class's GUID, as in its source code."
+    },
+    "dll": {
+      "allOf": [{ "$ref": "#/definitions/shippedPath" }],
+      "pattern": "\\.[dD][lL][lL]$"
+    },
     "fileName": {
       "type": "string",
       "pattern": "^[^\\\\/:*?\"<>|]+$"

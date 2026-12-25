@@ -107,6 +107,34 @@ void compareComponents(const PackageContents& before, const PackageContents& aft
     }
 }
 
+// Windows Installer removes a service together with the component of its exe, and only then.
+void compareServices(const PackageContents& before, const PackageContents& after, std::vector<Diagnostic>& problems) {
+    std::map<std::string, const PackagedService*> newServices;
+    for (const PackagedService& service : after.services) {
+        newServices[lowerCase(service.name)] = &service;
+    }
+    std::set<std::string> newComponents;
+    for (const PackagedFile& file : after.files) {
+        newComponents.insert(file.component);
+    }
+    for (const PackagedService& service : before.services) {
+        const auto found = newServices.find(lowerCase(service.name));
+        const std::string oldExe = before.shortPath(service.exe);
+        if (found != newServices.end() && found->second->component != service.component) {
+            problems.push_back({Severity::Error, "deleted-by-upgrade",
+                                "the upgrade would delete the service \"" + service.name + "\", because its exe moved from " +
+                                    oldExe + " to " + after.shortPath(found->second->exe) + "; put the exe back in its old "
+                                    "place, or give the service a new \"name\" too"});
+        }
+        if (found == newServices.end() && newComponents.count(service.component) != 0) {
+            problems.push_back({Severity::Error, "left-behind",
+                                "the upgrade would leave the service \"" + service.name + "\" behind: it is not in the new "
+                                "version, but its exe, " + oldExe + ", still is. Keep the service's \"name\", or ship the exe "
+                                "under another file name"});
+        }
+    }
+}
+
 }  // namespace
 
 PackageDiff comparePackages(const PackageContents& before, const PackageContents& after) {
@@ -155,6 +183,7 @@ PackageDiff comparePackages(const PackageContents& before, const PackageContents
                 "Files that the app itself wrote to the old folder stay there");
         }
         compareComponents(before, after, out.problems);
+        compareServices(before, after, out.problems);
     }
 
     std::map<std::string, const PackagedFile*> oldFiles;

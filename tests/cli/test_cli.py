@@ -138,6 +138,7 @@ def test_round_trip(tool):
                   {"path": app + "/read me.txt", "size": 5, "component": codes["text"]}],
         "shortcuts": [{"path": "ProgramMenuFolder/Cli Test", "target": r"{app}\bin\app.exe", "component": codes["shortcut"]}],
         "environment": [{"name": "PATH", "machine": False, "value": r"{app}\bin", "component": codes["path"]}],
+        "services": [],
         "registry": [{**marker, "name": "path:Cli Test/bin", "component": codes["path"]},
                      {**marker, "name": "shortcut:startMenu/Cli Test.lnk", "component": codes["shortcut"]}],
         "signed": False, "timestamped": False,

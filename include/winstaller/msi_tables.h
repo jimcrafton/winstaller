@@ -43,6 +43,8 @@ extern const Table kRegistry;
 extern const Table kShortcut;
 extern const Table kEnvironment;
 extern const Table kIcon;
+extern const Table kServiceInstall;
+extern const Table kServiceControl;
 extern const Table kUpgrade;
 extern const Table kLaunchCondition;
 extern const Table kInstallExecuteSequence;

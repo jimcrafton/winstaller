@@ -54,6 +54,32 @@ struct RegistryValue {
     Text value;           // can contain {app}
 };
 
+// A class in a DLL that other programs create by its CLSID. "Shell" means Explorer.
+struct ComClass {
+    Text clsid;             // "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}", upper case
+    Text dll;               // shipped file
+    std::string threading;  // "Apartment", "Both", "Free" or "Neutral"
+};
+
+enum class ShellHandlerKind { Thumbnail, Preview, ContextMenu, Property };
+
+struct ShellHandler {
+    ShellHandlerKind kind = ShellHandlerKind::Thumbnail;
+    Text extension;         // ".curvy"
+    Text dll;               // shipped file
+    Text clsid;             // as in ComClass
+};
+
+enum class ServiceAccount { LocalService, NetworkService, LocalSystem };
+
+struct Service {
+    Text name;
+    Text display;           // the name people see; `name` if the config has none
+    Text exe;               // shipped file
+    ServiceAccount account = ServiceAccount::LocalService;
+    bool automatic = true;  // starts with Windows and at the end of the install
+};
+
 struct Config {
     Text id;
     Text name;
@@ -67,6 +93,9 @@ struct Config {
     std::vector<FileType> fileTypes;
     std::vector<Text> path;   // shipped folders; "." is the install folder itself
     std::vector<RegistryValue> registry;
+    std::vector<ShellHandler> shell;
+    std::vector<ComClass> com;
+    std::vector<Service> services;   // only in machine scope
 };
 
 struct ConfigResult {

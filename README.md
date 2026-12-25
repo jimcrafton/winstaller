@@ -2,8 +2,8 @@
 
 Builds a Windows Installer package (`.msi`) from a folder and a short JSON5 file. No XML, no GUIDs, no install sequences.
 
-> **Status: early.** It makes MSIs with files, shortcuts, file types, PATH and registry values, and checks them. COM,
-> Explorer handlers and services are still to come: see the milestones in [docs/plan.md](docs/plan.md).
+> **Status: early.** It makes MSIs with files, shortcuts, file types, PATH and registry values, and checks them. COM
+> classes, Explorer handlers and services are new: see [docs/ms-3.md](docs/ms-3.md) for what is tested.
 
 ## The idea
 
@@ -27,10 +27,51 @@ need only a small part of it. winstaller supports that part and makes the diffic
 winstaller build hello.json5
 ```
 
+**[examples/](examples/README.md) has five complete apps:** for one user, for everyone in Program Files, on PATH, with files in
+the user's app data folder, and with a service.
+
+**Document types:** `fileTypes` gives your extension a name, your exe's icon and an open command. When someone opens such a
+file, Windows starts `your.exe "C:\full\path\My file.hello"`, so read the path from the first argument. Each file starts the
+program once. If the user already chose another app for the extension, Windows keeps that choice and lists yours under "Open
+with".
+
 `winstaller init` writes a starter file. [schema/winstaller.schema.json](schema/winstaller.schema.json) describes every key,
 for editors and other programs; a config can name it with `"$schema"`.
 
 Fill the source folder however you like. With CMake: `cmake --install build --prefix build/staging`.
+
+### Explorer handlers and COM classes
+
+```json5
+shell: [
+  { kind: "thumbnail", ext: ".hello", dll: "bin/helloshell.dll", clsid: "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}" },
+],
+com: [{ clsid: "{3F2504E0-4F89-41D3-9A0C-0305E82C3302}", dll: "bin/helloclasses.dll", threading: "Both" }],
+```
+
+- `kind` is `thumbnail`, `preview`, `contextMenu` or `property`. `property` needs `scope: "machine"`.
+- `clsid` is the class's GUID from your source code. A class used in `shell` doesn't have to be in `com`.
+- The DLL needs no registration code. winstaller writes the registry values and never runs `DllRegisterServer`.
+- **Keep handlers in a small DLL of their own, with the version in its file name** (`helloshell-1.2.0.dll`). Windows keeps a
+  thumbnail handler loaded for a few seconds after it was used. With `scope: "user"`, an upgrade that has to replace a loaded
+  DLL fails and leaves the old version installed. With `scope: "machine"` it works, but asks for a restart.
+- Windows Installer tells Explorer about new handlers itself.
+- On Windows 11, a `contextMenu` handler appears under "Show more options".
+
+### Services
+
+```json5
+scope: "machine",
+services: [{ name: "HelloSync", display: "Hello Sync", exe: "bin/hellosync.exe", account: "LocalService", start: "auto" }],
+```
+
+- `account` is `LocalService` (the default), `NetworkService` or `LocalSystem`. Use `LocalSystem` only if you must: it can do
+  anything on the machine.
+- `start` is `auto` (the default: with Windows, and at the end of the install) or `manual`.
+- **Change a service's `name` and its exe's path together, or neither.** Windows Installer removes a service together with
+  its exe's component. `winstaller diff` reports a release that gets this wrong.
+
+A silent install (`msiexec /qn`) may close programs that use files it replaces. That is Windows' Restart Manager.
 
 ## Planned for version 1
 

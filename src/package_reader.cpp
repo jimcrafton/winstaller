@@ -5,6 +5,7 @@
 #include <msidefs.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -66,6 +67,7 @@ struct Component {
     std::string code;
     std::string folder;
     int attributes = 0;
+    std::string keyPath;
 };
 
 // Collects one PackageContents from the tables; owned by readPackage for one call.
@@ -138,8 +140,8 @@ void PackageReader::readFiles() {
     if (directories_.count(kInstallFolderKey) != 0) {
         contents_.installFolder = folderPath(kInstallFolderKey);
     }
-    for (const auto& row : database_.rows("Component", {"Component", "ComponentId", "Directory_", "Attributes"})) {
-        components_[row[0]] = {row[1], folderPath(row[2]), numberIn(row[3])};
+    for (const auto& row : database_.rows("Component", {"Component", "ComponentId", "Directory_", "Attributes", "KeyPath"})) {
+        components_[row[0]] = {row[1], folderPath(row[2]), numberIn(row[3]), row[4]};
     }
     for (const auto& row : database_.rows("CreateFolder", {"Directory_", "Component_"})) {
         contents_.folders.push_back({folderPath(row[0]), components_[row[1]].code});
@@ -171,6 +173,21 @@ void PackageReader::readSettings() {
         variable.component = components_[row[2]].code;
         contents_.variables.push_back(variable);
     }
+    for (const auto& row : database_.rows("ServiceInstall", {"Name", "DisplayName", "StartName", "StartType", "Component_"})) {
+        const Component& component = components_[row[4]];
+        PackagedService service;
+        service.name = readable(row[0]);
+        service.display = readable(row[1]);
+        service.account = row[2].empty() ? "LocalSystem" : readable(row[2]);
+        service.start = row[3] == "2" ? "auto" : row[3] == "3" ? "manual" : row[3] == "4" ? "disabled" : row[3];
+        service.component = component.code;
+        for (const PackagedFile& file : contents_.files) {
+            if (file.key == component.keyPath) {
+                service.exe = file.path;
+            }
+        }
+        contents_.services.push_back(service);
+    }
     for (const auto& row : database_.rows("Registry", {"Root", "Key", "Name", "Value", "Component_"})) {
         const Component& component = components_[row[4]];
         PackagedRegistryValue entry;
@@ -185,7 +202,9 @@ void PackageReader::readSettings() {
         entry.key = readable(row[1]);
         std::string key = entry.key;
         std::replace(key.begin(), key.end(), '\\', '/');
-        entry.x86View = (component.attributes & kComponent64Bit) == 0 && entry.root == "HKLM" && !isSharedMachineKey(key);
+        entry.x86View = (component.attributes & kComponent64Bit) == 0 &&
+                        ((entry.root == "HKLM" && hasX86View(Scope::Machine, key)) ||
+                         (entry.root == "HKCU" && hasX86View(Scope::User, key)));
         entry.name = readable(row[2]);
         entry.value = readable(row[3]);
         entry.component = component.code;
@@ -203,6 +222,8 @@ void PackageReader::sort() {
               [](const PackagedVariable& a, const PackagedVariable& b) {
                   return std::tie(a.name, a.value) < std::tie(b.name, b.value);
               });
+    std::sort(contents_.services.begin(), contents_.services.end(),
+              [](const PackagedService& a, const PackagedService& b) { return a.name < b.name; });
     std::sort(contents_.registry.begin(), contents_.registry.end(),
               [](const PackagedRegistryValue& a, const PackagedRegistryValue& b) {
                   return std::tie(a.root, a.key, a.name) < std::tie(b.root, b.key, b.name);

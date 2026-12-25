@@ -132,8 +132,9 @@ TEST_F(PackageModelTest, ComponentPathsNeverChange) {
     }
 }
 
-// FROZEN too. In machine scope, x86 has its own Program Files and its own view of most of HKLM\Software.
-TEST_F(PackageModelTest, OnlyX86MachineComponentPathsNameTheArchitecture) {
+// FROZEN too. In machine scope, x86 has its own Program Files and its own view of most of HKLM\Software. In user scope it
+// has only its own part of some keys in Software\Classes.
+TEST_F(PackageModelTest, OnlyX86ComponentPathsNameTheArchitecture) {
     const auto codes = [&](const std::string& scope, unsigned machine) {
         const PackageModelResult result = make(
             "scope: \"" + scope + "\", shortcuts: [{ name: \"My App\", target: \"bin/a.exe\" }],"
@@ -153,22 +154,38 @@ TEST_F(PackageModelTest, OnlyX86MachineComponentPathsNameTheArchitecture) {
         }
         return out;
     };
-    const auto expected = [](winstaller::Scope scope, const std::string& x86) {
+    const auto expected = [](winstaller::Scope scope, const std::string& x86,
+                             const std::string& x86Class) {
         std::vector<std::string> out;
         for (const std::string& path : std::vector<std::string>{
                  x86 + "folder:App", "bin/a.exe", "shortcut:startMenu/My App.lnk", "fileType:.foo", x86 + "path:App/bin",
                  x86 + "registry:Software/X/n", x86 + "registry:Software/ClassesX/n",
-                 x86 + "registry:Software/Classes/CLSID/X/n", "registry:Software/Classes/X/n",
+                 x86Class + "registry:Software/Classes/CLSID/X/n", "registry:Software/Classes/X/n",
                  "registry:Software/Microsoft/Windows/CurrentVersion/App Paths/a.exe/n",
                  "registry:Software/WOW6432Node/X/n", "registry:System/X/n"}) {
             out.push_back(winstaller::componentCode("com.example.app", scope, path).toString());
         }
         return out;
     };
-    EXPECT_EQ(codes("machine", 0x014C), expected(winstaller::Scope::Machine, "x86:"));
-    EXPECT_EQ(codes("machine", 0x8664), expected(winstaller::Scope::Machine, ""));
-    EXPECT_EQ(codes("machine", 0xAA64), expected(winstaller::Scope::Machine, ""));
-    EXPECT_EQ(codes("user", 0x014C), expected(winstaller::Scope::User, ""));
+    EXPECT_EQ(codes("machine", 0x014C), expected(winstaller::Scope::Machine, "x86:", "x86:"));
+    EXPECT_EQ(codes("machine", 0x8664), expected(winstaller::Scope::Machine, "", ""));
+    EXPECT_EQ(codes("machine", 0xAA64), expected(winstaller::Scope::Machine, "", ""));
+    EXPECT_EQ(codes("user", 0x014C), expected(winstaller::Scope::User, "", "x86:"));
+    EXPECT_EQ(codes("user", 0x8664), expected(winstaller::Scope::User, "", ""));
+    EXPECT_EQ(codes("user", 0xAA64), expected(winstaller::Scope::User, "", ""));
+}
+
+TEST_F(PackageModelTest, KnowsWhichKeysX86ProgramsHaveForThemselves) {
+    using winstaller::Scope;
+    for (const char* key : {"Software/Classes/CLSID/X", "software/CLASSES/Interface/X", "Software/Classes/DirectShow",
+                            "Software/Classes/Media Type/X", "Software/Classes/MediaFoundation/X"}) {
+        EXPECT_TRUE(winstaller::hasX86View(Scope::User, key)) << key;
+        EXPECT_TRUE(winstaller::hasX86View(Scope::Machine, key)) << key;
+    }
+    for (const char* key : {"Software/X", "Software/ClassesX", "Software/Classes", "Software/Classes/X", "Software", "System/X"}) {
+        EXPECT_FALSE(winstaller::hasX86View(Scope::User, key)) << key;
+    }
+    EXPECT_TRUE(winstaller::hasX86View(Scope::Machine, "Software/X"));
 }
 
 TEST_F(PackageModelTest, TheOrderOnDiskDoesNotMatter) {
@@ -250,4 +267,96 @@ TEST_F(PackageModelTest, SettingsBecomeRegistryRows) {
             })) << component.key;
         }
     }
+}
+
+namespace {
+
+const std::string kHandlers =
+    "com: [{ clsid: \"{3F2504E0-4F89-41D3-9A0C-0305E82C3301}\", dll: \"a.dll\" }], shell: ["
+    "{ kind: \"thumbnail\", ext: \".Foo\", dll: \"a.dll\", clsid: \"{3F2504E0-4F89-41D3-9A0C-0305E82C3302}\" },"
+    "{ kind: \"preview\", ext: \".foo\", dll: \"a.dll\", clsid: \"{3F2504E0-4F89-41D3-9A0C-0305E82C3301}\" },"
+    "{ kind: \"contextMenu\", ext: \".foo\", dll: \"a.dll\", clsid: \"{3F2504E0-4F89-41D3-9A0C-0305E82C3302}\" },"
+    "{ kind: \"property\", ext: \".foo\", dll: \"a.dll\", clsid: \"{3F2504E0-4F89-41D3-9A0C-0305E82C3302}\" }]";
+
+}  // namespace
+
+// FROZEN, like the paths above.
+TEST_F(PackageModelTest, ClassAndHandlerPathsNeverChange) {
+    const PackageModelResult result = make("scope: \"machine\", " + kHandlers, {program("a.dll")});
+    ASSERT_TRUE(result.ok()) << messages(result);
+    const std::vector<std::string> paths{
+        "folder:App", "a.dll", "com:{3F2504E0-4F89-41D3-9A0C-0305E82C3301}", "com:{3F2504E0-4F89-41D3-9A0C-0305E82C3302}",
+        "shell:thumbnail/.foo", "shell:preview/.foo", "previewHandler:{3F2504E0-4F89-41D3-9A0C-0305E82C3301}",
+        "shell:contextMenu/.foo/{3F2504E0-4F89-41D3-9A0C-0305E82C3302}", "shell:property/.foo"};
+    ASSERT_EQ(result.model.components.size(), paths.size());
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        EXPECT_EQ(result.model.components[i].code,
+                  winstaller::componentCode("com.example.app", winstaller::Scope::Machine, paths[i])) << paths[i];
+    }
+}
+
+// 32-bit programs have their own classes in both scopes.
+TEST_F(PackageModelTest, X86ClassesHaveTheirOwnCodes) {
+    const std::string com = "com: [{ clsid: \"{3F2504E0-4F89-41D3-9A0C-0305E82C3301}\", dll: \"a.dll\" }]";
+    for (const auto& [name, scope] : {std::pair("user", winstaller::Scope::User), std::pair("machine", winstaller::Scope::Machine)}) {
+        const PackageModelResult result = make(std::string("scope: \"") + name + "\", " + com, {program("a.dll", 0x014C)});
+        ASSERT_TRUE(result.ok()) << messages(result);
+        EXPECT_EQ(result.model.components.back().code,
+                  winstaller::componentCode("com.example.app", scope, "x86:com:{3F2504E0-4F89-41D3-9A0C-0305E82C3301}"));
+    }
+    expectOneError(make("scope: \"machine\", " + kHandlers, {program("a.dll", 0x014C)}), "x86 DLL");
+    expectOneError(make(com, {}), "nothing to ship");
+    expectOneError(make(com, {plain("b.txt")}), "not among the files");
+}
+
+TEST_F(PackageModelTest, HandlersBecomeRegistryRows) {
+    const PackageModelResult result = make("scope: \"machine\", " + kHandlers, {program("a.dll")});
+    ASSERT_TRUE(result.ok()) << messages(result);
+    std::vector<std::string> rows;
+    for (const auto& row : result.model.registry) {
+        std::string text = row.path + "|" + row.name + "|" + row.value;
+        for (const std::string brace : {"{", "}"}) {   // escaped, but easier to read without
+            const std::string escaped = "[\\" + brace + "]";
+            for (std::size_t at = text.find(escaped); at != std::string::npos; at = text.find(escaped)) {
+                text.replace(at, escaped.size(), brace);
+            }
+        }
+        rows.push_back(text);
+    }
+    const std::string one = "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}";
+    const std::string two = "{3F2504E0-4F89-41D3-9A0C-0305E82C3302}";
+    const std::string classes = "Software\\Classes\\";
+    const std::string current = "Software\\Microsoft\\Windows\\CurrentVersion\\";
+    EXPECT_EQ(rows, (std::vector<std::string>{
+        classes + "CLSID\\" + one + "\\InprocServer32||[INSTALLDIR]a.dll",
+        classes + "CLSID\\" + one + "\\InprocServer32|ThreadingModel|Apartment",
+        classes + "CLSID\\" + one + "||App",
+        classes + "CLSID\\" + two + "\\InprocServer32||[INSTALLDIR]a.dll",
+        classes + "CLSID\\" + two + "\\InprocServer32|ThreadingModel|Apartment",
+        classes + "CLSID\\" + two + "||App",
+        classes + ".foo\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}||" + two,
+        classes + ".foo\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}||" + one,
+        classes + "CLSID\\" + one + "|AppID|{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}",
+        current + "PreviewHandlers|" + one + "|App",
+        classes + "SystemFileAssociations\\.foo\\ShellEx\\ContextMenuHandlers\\" + two + "||" + two,
+        current + "PropertySystem\\PropertyHandlers\\.foo||" + two,
+    }));
+}
+
+TEST_F(PackageModelTest, AServiceBelongsToItsExe) {
+    const PackageModelResult result = make(
+        "scope: \"machine\", services: [{ name: \"S[1]\", exe: \"bin/s.exe\" },"
+        "{ name: \"T\", display: \"Tee\", exe: \"bin/s.exe\", account: \"LocalSystem\", start: \"manual\" }]",
+        {program("bin/a.exe"), program("bin/s.exe"), plain("z.txt")});
+    ASSERT_TRUE(result.ok()) << messages(result);
+    ASSERT_EQ(result.model.services.size(), 2u);
+    const auto& first = result.model.services[0];
+    EXPECT_EQ(first.component, result.model.files[1].component);
+    EXPECT_EQ(result.model.files[1].name, "s.exe");
+    EXPECT_EQ(first.name, "S[\\[]1[\\]]");
+    EXPECT_EQ(first.account, "NT AUTHORITY\\LocalService");
+    EXPECT_TRUE(first.automatic);
+    EXPECT_EQ(result.model.services[1].display, "Tee");
+    EXPECT_EQ(result.model.services[1].account, "");
+    EXPECT_FALSE(result.model.services[1].automatic);
 }
