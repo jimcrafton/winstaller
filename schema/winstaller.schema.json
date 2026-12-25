@@ -1,0 +1,113 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "winstaller config",
+  "description": "Describes the MSI that `winstaller build` makes. The file itself is JSON5.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "publisher", "source"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Where this schema is, for editors. winstaller ignores it."
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 100,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(\\.[A-Za-z0-9][A-Za-z0-9_-]*)*$",
+      "description": "The product's identity, like \"com.example.app\". NEVER change it after the first release: an upgrade would install a second copy."
+    },
+    "name": {
+      "$ref": "#/definitions/fileName",
+      "description": "The product's name in Installed Apps, and the name of its install folder."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(\\.0+)?$",
+      "description": "Three numbers, at most 255.255.65535. `--set version=1.2.3` replaces it, and it can then be left out."
+    },
+    "publisher": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Your name or your company's, as shown in Installed Apps."
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The folder with everything that ships, relative to this file."
+    },
+    "exclude": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Patterns for files in \"source\" that don't ship. * and ? match within one name, ** any number of folders."
+    },
+    "scope": {
+      "enum": ["user", "machine"],
+      "default": "user",
+      "description": "\"user\" installs for the current user without an administrator, \"machine\" for everyone. Don't change it between releases."
+    },
+    "icon": {
+      "type": "string",
+      "pattern": "\\.[iI][cC][oO]$",
+      "description": "The .ico file shown in Installed Apps, relative to this file."
+    },
+    "shortcuts": {
+      "type": "array",
+      "description": "Start menu shortcuts.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "target"],
+        "properties": {
+          "name": { "$ref": "#/definitions/fileName", "description": "The text in the Start menu." },
+          "target": { "$ref": "#/definitions/shippedPath", "description": "The program to start, inside \"source\"." },
+          "in": { "enum": ["startMenu"], "default": "startMenu" }
+        }
+      }
+    },
+    "fileTypes": {
+      "type": "array",
+      "description": "File types the app can open. Windows offers the app for them, without making it the default.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ext", "name", "open"],
+        "properties": {
+          "ext": { "type": "string", "pattern": "^\\.[^\\\\/:*?\"<>| ]+$", "description": "The extension with its dot, like \".curvy\"." },
+          "name": { "type": "string", "minLength": 1, "description": "What Explorer calls such a file, like \"Curvy Document\"." },
+          "open": { "$ref": "#/definitions/shippedPath", "description": "The .exe that opens it, inside \"source\"." }
+        }
+      }
+    },
+    "path": {
+      "type": "array",
+      "description": "Folders inside \"source\" to add to PATH. \".\" is the install folder itself.",
+      "items": {
+        "anyOf": [{ "const": "." }, { "$ref": "#/definitions/shippedPath" }]
+      }
+    },
+    "registry": {
+      "type": "array",
+      "description": "Registry values, under HKCU or HKLM depending on \"scope\".",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "description": "The key without a hive, like \"Software/Example/App\"." },
+          "name": { "type": "string", "description": "The value's name. Leave it out for the key's default value." },
+          "value": { "type": "string", "minLength": 1, "description": "Text. {app} stands for the install folder." }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "fileName": {
+      "type": "string",
+      "pattern": "^[^\\\\/:*?\"<>|]+$"
+    },
+    "shippedPath": {
+      "type": "string",
+      "pattern": "^[^\\\\/:*?\"<>|]+([\\\\/][^\\\\/:*?\"<>|]+)*$"
+    }
+  }
+}
