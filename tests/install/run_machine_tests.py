@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# The second user test is last: it adds an account, and what it leaves in the first user's registry would be compared by
+# the tests after it.
 TESTS = [["test_install.py"], ["test_failed_upgrade.py"], ["test_upgrades.py", "rebuild"],
          ["test_upgrades.py", "lower-file-version"], ["test_upgrades.py", "name"], ["test_upgrades.py", "architecture"],
          ["test_second_user.py"]]

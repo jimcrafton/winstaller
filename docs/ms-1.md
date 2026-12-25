@@ -30,13 +30,19 @@ Details are in `plan.md`.
 5. **`PackageWriter`** writes a `PackageModel`. `--ms0`, `buildMs0` and the `Package` struct go away. **Done.**
 6. **`build <config> [--set version=<v>] [--out <msi>]`.** Relative paths in the config start at the config's folder.
    Default output: `<name>-<version>.msi` in the current folder. **Done.**
-7. **Install tests** for the new pieces, then codetools. **`user` scope done 2026-12-22:** all of `tests/install/` passes on
+7. **Install tests** for the new pieces, then codetools. **`user` scope done 2026-12-22, run again 2026-12-25:** all of `tests/install/` passes on
    Windows 11 (shared code in `harness.py`). The icon in Installed Apps
-   was added and passes too. Still open: `machine` scope in a VM, and codetools.
-   - Written 2026-12-22, **not run yet**: `--scope machine` for every test, and `test_second_user.py` (another administrator repairs and uninstalls).
-     `sandbox.py --start` runs them all in Windows Sandbox; `run_machine_tests.py` does in any other VM.
-   - Expected to fail: `test_upgrades.py architecture` in `machine` scope. x86 installs into `Program Files (x86)` and x64
-     into `Program Files`, but the PATH and install folder GUIDs don't differ, as with the new name before 2026-12-22.
+   was added and passes too.
+   - **`machine` scope done 2026-12-24:** every test passes in Windows Sandbox. `sandbox.py --start` runs them all there;
+     `run_machine_tests.py` does in any other VM.
+   - Found by these tests: an upgrade from x86 to x64 left the old folder, PATH entry and registry values behind. Fixed with
+     the `x86:` GUID paths (`plan.md`, Identity).
+   - `test_second_user.py`: another administrator can use, repair and uninstall the app. The first user keeps the shortcut's
+     key path, a known limit (`plan.md`, Scope).
+   - **codetools done 2026-12-24** (`codetools_sandbox.py`, Windows Sandbox, without elevation): 3,235 files install in 15
+     seconds and upgrade in 31. The IDE starts, opens a folder and closes, the bundled Python and Claude engine run, and the
+     uninstall leaves nothing but the IDE's own settings. Tested with a build of 0.1.3641; the upgrade was the same build
+     with another version number and one file swapped. Not tested: a Claude conversation, which needs a login.
 
 Config keys: `id`, `name`, `version`, `publisher`, `source`, `exclude`, `scope`, `icon`, `shortcuts`, `fileTypes`, `path`,
 `registry`. `shell`, `com` and `services` give "not supported yet", not "unknown key".
@@ -55,8 +61,8 @@ Config keys: `id`, `name`, `version`, `publisher`, `source`, `exclude`, `scope`,
 
 **Scope**
 - `machine`: `ALLUSERS=1`, no `MSIINSTALLPERUSER`, and no "no elevation" bit in Word Count.
-- Shortcuts in `machine` scope: ICE43 wants an HKCU key path, but the install is for everyone. Find what passes ICE43 and
-  ICE57 and also repairs correctly for a second user **(verify)**.
+- Shortcuts in `machine` scope: ICE43 wants an HKCU key path, but the install is for everyone. An HKCU key path
+  passes ICE43, and repairs correctly for a second user. **Checked 2026-12-24** (`test_second_user.py`).
 
 **File types, registry, PATH**
 - Use `Registry.Root` -1, which follows the scope: HKCU or HKLM. File types go under `Software\Classes`: a ProgId with its

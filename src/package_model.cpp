@@ -70,6 +70,89 @@ const char* architectureName(Architecture architecture) {
     throw std::runtime_error("architectureName: unknown architecture");
 }
 
+// Whether x86 and 64-bit programs see the same key under HKEY_LOCAL_MACHINE. `key` has '/' between its names.
+// From "Registry Keys Affected by WOW64" (Windows 7 and later), read 2026-12-24:
+// https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys
+// FROZEN: the answer goes into component GUIDs. A shared key taken for a separate one is the worse mistake: an
+// upgrade from x86 would delete the new version's value.
+bool isSharedMachineKey(const std::string& key) {
+    struct Rule {
+        std::string_view key;
+        bool shared;
+    };
+    // The longest match decides, and covers the keys below it.
+    static constexpr Rule kRules[] = {
+        {"software", false},
+        {"software/wow6432node", true},   // named outright, it is the same key for both
+        {"software/classes", true},
+        {"software/classes/clsid", false},
+        {"software/classes/directshow", false},
+        {"software/classes/interface", false},
+        {"software/classes/media type", false},
+        {"software/classes/mediafoundation", false},
+        {"software/clients", true},
+        {"software/microsoft/com3", true},
+        {"software/microsoft/cryptography/calais/current", true},
+        {"software/microsoft/cryptography/calais/readers", true},
+        {"software/microsoft/cryptography/services", true},
+        {"software/microsoft/ctf/systemshared", true},
+        {"software/microsoft/ctf/tip", true},
+        {"software/microsoft/dfs", true},
+        {"software/microsoft/driver signing", true},
+        {"software/microsoft/enterprisecertificates", true},
+        {"software/microsoft/eventsystem", true},
+        {"software/microsoft/msmq", true},
+        {"software/microsoft/non-driver signing", true},
+        {"software/microsoft/notepad/defaultfonts", true},
+        {"software/microsoft/ole", true},
+        {"software/microsoft/ras", true},
+        {"software/microsoft/rpc", true},
+        {"software/microsoft/shared tools/msinfo", true},
+        {"software/microsoft/systemcertificates", true},
+        {"software/microsoft/termservlicensing", true},
+        {"software/microsoft/transactionserver", true},
+        {"software/microsoft/windows/currentversion/app paths", true},
+        {"software/microsoft/windows/currentversion/control panel/cursors/schemes", true},
+        {"software/microsoft/windows/currentversion/explorer/autoplayhandlers", true},
+        {"software/microsoft/windows/currentversion/explorer/driveicons", true},
+        {"software/microsoft/windows/currentversion/explorer/kindmap", true},
+        {"software/microsoft/windows/currentversion/group policy", true},
+        {"software/microsoft/windows/currentversion/policies", true},
+        {"software/microsoft/windows/currentversion/previewhandlers", true},
+        {"software/microsoft/windows/currentversion/setup", true},
+        {"software/microsoft/windows/currentversion/telephony/locations", true},
+        {"software/microsoft/windows nt/currentversion/console", true},
+        {"software/microsoft/windows nt/currentversion/fontdpi", true},
+        {"software/microsoft/windows nt/currentversion/fontlink", true},
+        {"software/microsoft/windows nt/currentversion/fontmapper", true},
+        {"software/microsoft/windows nt/currentversion/fonts", true},
+        {"software/microsoft/windows nt/currentversion/fontsubstitutes", true},
+        {"software/microsoft/windows nt/currentversion/gre_initialize", true},
+        {"software/microsoft/windows nt/currentversion/image file execution options", true},
+        {"software/microsoft/windows nt/currentversion/language pack", true},
+        {"software/microsoft/windows nt/currentversion/networkcards", true},
+        {"software/microsoft/windows nt/currentversion/perflib", true},
+        {"software/microsoft/windows nt/currentversion/ports", true},
+        {"software/microsoft/windows nt/currentversion/print", true},
+        {"software/microsoft/windows nt/currentversion/profilelist", true},
+        {"software/microsoft/windows nt/currentversion/time zones", true},
+        {"software/policies", true},
+        {"software/registeredapplications", true},
+    };
+    const std::string path = lowerCase(key);
+    bool shared = true;   // outside Software
+    std::size_t longest = 0;
+    for (const Rule& rule : kRules) {
+        const bool matches = path.compare(0, rule.key.size(), rule.key) == 0 &&
+                             (path.size() == rule.key.size() || path[rule.key.size()] == '/');
+        if (matches && rule.key.size() > longest) {
+            longest = rule.key.size();
+            shared = rule.shared;
+        }
+    }
+    return shared;
+}
+
 // Builds one PackageModel from a checked Config; owned by makePackageModel for one call.
 class ModelBuilder {
 public:
@@ -94,6 +177,8 @@ private:
     // The file as Windows Installer finds it: "[INSTALLDIR]bin\app.exe".
     static std::string installedPath(const std::string& path);
     static std::string withAppFolder(const std::string& value);
+    // The GUID path of something that is in another place when the app is x86.
+    std::string codePathByPlace(const std::string& codePath) const;
     std::string addRegistryComponent(const std::string& codePath, const std::string& registryKey);
     // For something that can't be a key path itself.
     std::string addMarkedComponent(const std::string& codePath, RegistryRoot root);
@@ -192,10 +277,11 @@ void ModelBuilder::addDirectories() {
 // the components installed directly in it. Without this one, an app with files only in subfolders would be
 // looked for in Program Files: repair writes wrong paths and uninstall leaves the PATH entry behind.
 // The name is in the GUID because it decides the folder: after a rename the old folder must go.
+// Needs the architecture, which decides the folder too.
 void ModelBuilder::addInstallFolder() {
     result_.model.components.push_back({"c" + std::to_string(result_.model.components.size() + 1),
                                         componentCode(config_.id.value, config_.scope,
-                                                      "folder:" + config_.name.value),
+                                                      codePathByPlace("folder:" + config_.name.value)),
                                         kInstallFolderKey, "", false});
 }
 
@@ -287,6 +373,13 @@ std::string ModelBuilder::withAppFolder(const std::string& value) {
     return !out.empty() && out.front() == '#' ? "#" + out : out;
 }
 
+// In machine scope an x86 app has its own Program Files folder and its own view of HKLM\Software. With the same GUID
+// as the 64-bit version, an upgrade from one to the other would leave the old one's behind. FROZEN, see guid.h.
+std::string ModelBuilder::codePathByPlace(const std::string& codePath) const {
+    const bool ownPlace = config_.scope == Scope::Machine && result_.model.architecture == Architecture::X86;
+    return ownPlace ? "x86:" + codePath : codePath;
+}
+
 std::string ModelBuilder::addRegistryComponent(const std::string& codePath, const std::string& registryKey) {
     PackageModel& model = result_.model;
     const std::string key = "c" + std::to_string(model.components.size() + 1);
@@ -367,7 +460,8 @@ void ModelBuilder::addPath() {
         }
         const std::string number = std::to_string(result_.model.path.size() + 1);
         // With the install folder's name, so that a rename removes the old entry.
-        const std::string codePath = "path:" + config_.name.value + (isRoot ? "" : "/" + folder.value);
+        const std::string codePath =
+            codePathByPlace("path:" + config_.name.value + (isRoot ? "" : "/" + folder.value));
         result_.model.path.push_back({"p" + number, addMarkedComponent(codePath, RegistryRoot::Scope),
                                       installedPath(isRoot ? std::string{} : folder.value)});
     }
@@ -376,8 +470,9 @@ void ModelBuilder::addPath() {
 void ModelBuilder::addRegistry() {
     for (const RegistryValue& entry : config_.registry) {
         const std::string key = nextRegistryKey();
+        const std::string codePath = "registry:" + entry.key.value + "/" + entry.name.value;
         const std::string component =
-            addRegistryComponent("registry:" + entry.key.value + "/" + entry.name.value, key);
+            addRegistryComponent(isSharedMachineKey(entry.key.value) ? codePath : codePathByPlace(codePath), key);
         result_.model.registry.push_back({key, component, RegistryRoot::Scope,
                                           escapedFormatted(withBackslashes(entry.key.value)),
                                           escapedFormatted(entry.name.value), withAppFolder(entry.value.value)});
@@ -398,9 +493,9 @@ PackageModelResult ModelBuilder::build(const std::vector<SourceFile>& sourceFile
         return std::move(result_);   // everything else would only repeat it
     }
     addDirectories();
+    findArchitecture();
     addInstallFolder();
     addFiles();
-    findArchitecture();
     if (result_.ok()) {   // otherwise the same missing files would be reported again
         addShortcuts();
         addFileTypes();

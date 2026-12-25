@@ -119,6 +119,11 @@ ICE accept it. The summary information stays at 1252: with UTF-8, Windows Instal
 - Each file type, PATH folder and registry value also has its own component. The same GUID rule applies, with the path
   `fileType:<ext>`, `path:<name>/<folder>` or `registry:<key>/<name>`. In `path:`, `<name>` is the product's name, because it
   decides the real folder; for the install folder itself the path is `path:<name>`.
+- For an x86 app in `machine` scope, `x86:` goes in front of `folder:`, `path:` and `registry:`, because its Program Files
+  folder and its view of `HKLM\Software` are its own. Not for registry keys that x86 and 64-bit programs share: with two
+  GUIDs, removing the old version would delete the new one's value. `isSharedMachineKey` in `src/package_model.cpp` lists
+  them, from [Microsoft's table](https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys). x64 and
+  Arm64 share everything, and so does `user` scope.
 
 **Versions** (`src/product_version.cpp`)
 - Three numbers, at most 255.255.65535. Windows Installer ignores a fourth, so a fourth non-zero number is an error.
@@ -139,10 +144,16 @@ ICE accept it. The summary information stays at 1252: with UTF-8, Windows Instal
     2026-12-22 (`tests/install/test_upgrades.py name`, `user` scope).
   - A new architecture is safe since 2026-12-22, when it was taken out of the component GUID. Before that, the upgrade
     reported success but deleted the new exe: the GUIDs differed and the path didn't (`test_upgrades.py architecture`).
+    In `machine` scope an upgrade from x86 to x64 left the old folder, PATH entry and registry values behind until
+    2026-12-24, when `x86:` was added to their GUID paths (see Identity). Checked in Windows Sandbox.
 - `REINSTALLMODE=amus` makes every install replace all files. By default Windows Installer keeps an installed file with the
   same or a higher version. Checked with another build of the same version and with a lower file version
   (`test_upgrades.py rebuild` and `lower-file-version`).
 - ICE warnings accepted because of these rules: ICE40 (`REINSTALLMODE` is set) and ICE61 (the same version is replaced).
+- ICE60 is accepted for font files only: a font has a version but no language, and the
+  [File table](https://learn.microsoft.com/en-us/windows/win32/msi/file-table) page says to leave the language empty. ICE60
+  knows only fonts in the `Font` table, which an app's private fonts aren't in. It warns about needless copying during a
+  repair, and `amus` copies every file anyway. For any other file, ICE60 is a bug to fix. (codetools ships 288 fonts.)
 - Installing an older version over a newer one is blocked by a launch condition, with a clear message.
 - **Scope change:** a per-user install and a per-machine install don't see each other, so switching `scope` between
   releases leaves both installed. **(verify)** `diff` reports it.
@@ -154,6 +165,10 @@ ICE accept it. The summary information stays at 1252: with UTF-8, Windows Instal
   Windows Installer resets the per-user properties and finds a folder through the components directly in it. Without this
   component, an app with files only in subfolders was looked for in `C:\Program Files`: repair wrote wrong shortcut and
   registry paths, and uninstall left the PATH entry (seen 2026-12-22, `tests/install/test_install.py`).
+- **Known limit, `machine` scope:** when another administrator uninstalls, the user who installed keeps
+  `HKCU\Software\winstaller\<id>`, with one small value per shortcut. ICE43 wants a shortcut's key path in HKCU, and the
+  uninstall removes it only for the user who runs it. The shortcut itself goes away. A key path in HKLM would be an ICE43
+  error in every package with a shortcut. Accepted 2026-12-24 (`tests/install/test_second_user.py`).
 - `user` is `ALLUSERS=2` with `MSIINSTALLPERUSER=1`, installer version 500 (Windows Installer 5.0) and bit 3 (no elevation)
   of the Word Count summary property. `ProgramFiles64Folder` then resolves to `%LocalAppData%\Programs`. Checked in MS-0
   by running the costing actions on a package, without installing it.

@@ -132,6 +132,45 @@ TEST_F(PackageModelTest, ComponentPathsNeverChange) {
     }
 }
 
+// FROZEN too. In machine scope, x86 has its own Program Files and its own view of most of HKLM\Software.
+TEST_F(PackageModelTest, OnlyX86MachineComponentPathsNameTheArchitecture) {
+    const auto codes = [&](const std::string& scope, unsigned machine) {
+        const PackageModelResult result = make(
+            "scope: \"" + scope + "\", shortcuts: [{ name: \"My App\", target: \"bin/a.exe\" }],"
+            "fileTypes: [{ ext: \".foo\", name: \"Foo\", open: \"bin/a.exe\" }], path: [\"bin\"], registry: ["
+            "{ key: \"Software/X\", name: \"n\", value: \"1\" },"
+            "{ key: \"Software/ClassesX\", name: \"n\", value: \"1\" },"
+            "{ key: \"Software/Classes/CLSID/X\", name: \"n\", value: \"1\" },"
+            "{ key: \"Software/Classes/X\", name: \"n\", value: \"1\" },"
+            "{ key: \"SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\App Paths\\\\a.exe\", name: \"n\", value: \"1\" },"
+            "{ key: \"Software/WOW6432Node/X\", name: \"n\", value: \"1\" },"
+            "{ key: \"System/X\", name: \"n\", value: \"1\" }]",
+            {program("bin/a.exe", machine)});
+        EXPECT_TRUE(result.ok()) << messages(result);
+        std::vector<std::string> out;
+        for (const auto& component : result.model.components) {
+            out.push_back(component.code.toString());
+        }
+        return out;
+    };
+    const auto expected = [](winstaller::Scope scope, const std::string& x86) {
+        std::vector<std::string> out;
+        for (const std::string& path : std::vector<std::string>{
+                 x86 + "folder:App", "bin/a.exe", "shortcut:startMenu/My App.lnk", "fileType:.foo", x86 + "path:App/bin",
+                 x86 + "registry:Software/X/n", x86 + "registry:Software/ClassesX/n",
+                 x86 + "registry:Software/Classes/CLSID/X/n", "registry:Software/Classes/X/n",
+                 "registry:Software/Microsoft/Windows/CurrentVersion/App Paths/a.exe/n",
+                 "registry:Software/WOW6432Node/X/n", "registry:System/X/n"}) {
+            out.push_back(winstaller::componentCode("com.example.app", scope, path).toString());
+        }
+        return out;
+    };
+    EXPECT_EQ(codes("machine", 0x014C), expected(winstaller::Scope::Machine, "x86:"));
+    EXPECT_EQ(codes("machine", 0x8664), expected(winstaller::Scope::Machine, ""));
+    EXPECT_EQ(codes("machine", 0xAA64), expected(winstaller::Scope::Machine, ""));
+    EXPECT_EQ(codes("user", 0x014C), expected(winstaller::Scope::User, ""));
+}
+
 TEST_F(PackageModelTest, TheOrderOnDiskDoesNotMatter) {
     const PackageModelResult a = make("", {plain("b.txt"), plain("A.txt"), plain("c/d.txt")});
     const PackageModelResult b = make("", {plain("c/d.txt"), plain("A.txt"), plain("b.txt")});

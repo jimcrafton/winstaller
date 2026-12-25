@@ -146,6 +146,10 @@ def snapshot():
         for kind in ("Products", "Features", "UpgradeCodes"):
             path = r"Software\Classes\Installer" + "\\" + kind
             found |= {f"HKLM\\{path}\\{name}" for name in subkeys(hklm, path)}
+        # Windows Installer's own containers: on a new Windows, the first machine-wide install creates the one and the
+        # uninstall removes the other. What they hold for a product is compared, here and above.
+        found -= {str(MSI_CACHE / "$PatchCache$"), r"HKLM\Software\Classes\Installer"}
+        found |= folder_entries(MSI_CACHE / "$PatchCache$" / "Managed")
     found |= {f"HKLM\\{UNINSTALL_KEY}\\{name}" for name in subkeys(hklm, UNINSTALL_KEY)}
     for sid in subkeys(hklm, USER_DATA_KEY):
         for kind in ("Products", "Components", "Patches"):
@@ -347,8 +351,11 @@ def build_versions(build_dir, folder):
     return build(build_dir, folder, "1.0.0"), build(build_dir, folder, "1.1.0")
 
 
-def run_test(description, steps, build_packages=build_versions):
-    """Checks the machine is clean, runs steps(session, old_msi, new_msi), then always uninstalls and compares."""
+def run_test(description, steps, build_packages=build_versions, known_leftovers=frozenset()):
+    """Checks the machine is clean, runs steps(session, old_msi, new_msi), then always uninstalls and compares.
+
+    `known_leftovers` are snapshot() entries that may stay: only for a limit listed in docs/plan.md.
+    """
     PARSER.description = description + " Changes this machine while it runs."
     options = PARSER.parse_args()
     build_dir = options.build_dir.resolve()
@@ -383,6 +390,9 @@ def run_test(description, steps, build_packages=build_versions):
             check("uninstalls", session.msiexec("uninstall", "/x", code) == 0)
         check("Windows Installer knows no version", not related_products(), str(related_products()))
         after = snapshot()
+        for path in sorted((after - before) & known_leftovers):
+            print(f"  left behind, a known limit: {path}")
+        after -= known_leftovers - before
         for path in sorted(after - before):
             print(f"  left behind: {path}")
         for path in sorted(before - after):

@@ -17,11 +17,14 @@ import time
 import winreg
 from pathlib import Path
 
-from harness import (EXE_PATH, INSTALL_FOLDER, MACHINE, SHORTCUT, associated_program, check, check_installed,
-                     exe_output, related_products, run_test, shortcut_target, subkeys)
+from harness import (EXE_PATH, INSTALL_FOLDER, MACHINE, NAME, PRODUCT_ID, SHORTCUT, associated_program, check,
+                     check_installed, exe_output, open_key, related_products, run_test, shortcut_target, subkeys)
 
 USER = "winstallertest2"
 TASK = "winstallertest second user"
+MARKERS_KEY = r"Software\winstaller" + "\\" + PRODUCT_ID
+# The uninstall removes a shortcut's key path only for the user who runs it: a known limit, see Scope in docs/plan.md.
+KNOWN_LEFTOVERS = frozenset({r"HKCU\Software\winstaller", "HKCU\\" + MARKERS_KEY})
 
 
 def see_and_repair(folder):
@@ -44,6 +47,15 @@ def msiexec(action, code, log):
 
 
 PARTS = {"see_and_repair": see_and_repair, "uninstall": uninstall}
+
+
+def own_markers():
+    """The names of the values in this user's marker key; empty if there is none."""
+    try:
+        with open_key(winreg.HKEY_CURRENT_USER, MARKERS_KEY) as key:
+            return [winreg.EnumValue(key, index)[0] for index in range(winreg.QueryInfoKey(key)[1])]
+    except FileNotFoundError:
+        return []
 
 
 def schtasks(*arguments):
@@ -98,7 +110,11 @@ def run_steps(session, old_msi, new_msi):
     check("uninstalls", result.get("uninstall") == [0], str(result))
     check("nothing left in their registry", result.get("own markers") == [], str(result))
     check("the shortcut is gone", not SHORTCUT.exists())
-    # run_test now compares the first user's registry and everything shared.
+    markers = own_markers()
+    check("the first user keeps at most the shortcut's marker",
+          set(markers) <= {f"shortcut:startMenu/{NAME}.lnk"} and not subkeys(winreg.HKEY_CURRENT_USER, MARKERS_KEY),
+          str(markers))
+    # run_test now compares the rest of the first user's registry and everything shared.
 
 
 if __name__ == "__main__":
@@ -114,4 +130,4 @@ if __name__ == "__main__":
     # Names, not contents: an account that exists is someone's.
     if subprocess.run(["net", "user", USER], capture_output=True).returncode == 0:
         sys.exit(f"The account {USER} already exists. Nothing was changed.")
-    sys.exit(run_test("Second user test.", run_steps))
+    sys.exit(run_test("Second user test.", run_steps, known_leftovers=KNOWN_LEFTOVERS))
