@@ -1,0 +1,18 @@
+{
+  // Command-line programs for the current user, in
+  //   %LocalAppData%\Programs\Color Tools
+  // and in the user's PATH, so that they start from any new console window.
+  $schema: "../../schema/winstaller.schema.json",
+  id: "com.example.colortools",
+  name: "Color Tools",
+  version: "1.0.0",
+  publisher: "Example",
+
+  source: "build/staging",
+  exclude: ["**/*.pdb", "**/*.lib"],
+  scope: "user",
+
+  path: ["bin"],
+  // No shortcut: these programs have no window. Other programs can find the palettes through this value.
+  registry: [{ key: "Software/Example/Color Tools", name: "Palettes", value: "{app}/share/palettes" }],
+}

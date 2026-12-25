@@ -1,0 +1,26 @@
+{
+  // A larger app for everyone on the PC. It installs to
+  //   C:\Program Files\Shape Studio
+  // and asks for an administrator. Nothing in there can be changed by the app when it runs.
+  $schema: "../../schema/winstaller.schema.json",
+  id: "com.example.shapestudio",
+  name: "Shape Studio",
+  version: "1.0.0",
+  publisher: "Example",
+
+  source: "build/staging",
+  exclude: ["**/*.pdb", "**/*.lib"],
+  scope: "machine",
+  icon: "assets/shapes.ico",
+
+  shortcuts: [{ name: "Shape Studio", target: "bin/ShapeStudio.exe" }],
+  fileTypes: [
+    { ext: ".shape", name: "Shape Studio Drawing", open: "bin/ShapeStudio.exe" },
+    { ext: ".shapeset", name: "Shape Studio Collection", open: "bin/ShapeStudio.exe" },
+  ],
+  path: ["bin"],                     // for the "shapes" command; the machine's PATH
+  registry: [                        // under HKEY_LOCAL_MACHINE, because of "scope"
+    { key: "Software/Example/Shape Studio", name: "InstallDir", value: "{app}" },
+    { key: "Software/Example/Shape Studio", name: "Plugins", value: "{app}/plugins" },
+  ],
+}

@@ -1,0 +1,19 @@
+{
+  // A simple app for the current user. It needs no administrator and installs to
+  //   %LocalAppData%\Programs\Quick Notes
+  $schema: "../../schema/winstaller.schema.json",
+  id: "com.example.quicknotes",
+  name: "Quick Notes",
+  version: "1.0.0",
+  publisher: "Example",
+
+  source: "build/staging",
+  exclude: ["**/*.pdb"],
+  scope: "user",
+  icon: "assets/notes.ico",
+
+  shortcuts: [{ name: "Quick Notes", target: "QuickNotes.exe" }],
+  // A double-click on a .qnote file starts QuickNotes.exe with the file's full path as its argument: see wWinMain in
+  // src/main.cpp. If the user already opens .qnote files with another app, that choice stays.
+  fileTypes: [{ ext: ".qnote", name: "Quick Note", open: "QuickNotes.exe" }],
+}

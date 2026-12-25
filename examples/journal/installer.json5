@@ -1,0 +1,21 @@
+{
+  // An app with files that its user changes. The MSI installs the program and the originals to
+  //   %LocalAppData%\Programs\Journal
+  // and the app copies the originals to the user's data folder when it starts, if they aren't there yet:
+  //   %AppData%\Example\Journal        settings, templates and entries
+  //   %LocalAppData%\Example\Journal   the log, which can be thrown away
+  // An upgrade replaces the originals and never touches the user's copies. Uninstalling leaves the user's folder alone.
+  // This also works with scope "machine", where each user of the PC gets their own copies.
+  $schema: "../../schema/winstaller.schema.json",
+  id: "com.example.journal",
+  name: "Journal",
+  version: "1.0.0",
+  publisher: "Example",
+
+  source: "build/staging",
+  exclude: ["**/*.pdb"],
+  scope: "user",
+  icon: "journal.ico",
+
+  shortcuts: [{ name: "Journal", target: "Journal.exe" }],
+}
